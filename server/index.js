@@ -70,6 +70,10 @@ wss.on('connection', (ws) => {
       currentRoom.swapRole(currentClient, msg.targetRole || null);
     } else if (msg.type === 'toggle_ready') {
       currentRoom.toggleReady(currentClient);
+    } else if (msg.type === 'set_mode') {
+      currentRoom.setGameMode(msg.mode);
+    } else if (msg.type === 'set_modifiers') {
+      currentRoom.setModifiers(msg.modifiers);
     } else if (msg.type === 'start_match') {
       currentRoom.startMatch();
     } else if (msg.type === 'quick_chat') {

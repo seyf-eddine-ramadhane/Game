@@ -22,6 +22,8 @@ self.onmessage = (event) => {
     room = new Room('SOLO', null);
     if (msg.difficulty) room.setDifficulty(msg.difficulty);
     if (msg.drill) room.setDrill(msg.drill);
+    if (msg.mode) room.setGameMode(msg.mode);
+    if (msg.modifiers) room.setModifiers(msg.modifiers);
     room.addClient(mockWs, 1, msg.preferredRole || 'att1');
     return;
   }
@@ -37,7 +39,13 @@ self.onmessage = (event) => {
   } else if (msg.type === 'start_match') {
     if (msg.difficulty) room.setDifficulty(msg.difficulty);
     if (msg.drill !== undefined) room.setDrill(msg.drill);
+    if (msg.mode) room.setGameMode(msg.mode);
+    if (msg.modifiers) room.setModifiers(msg.modifiers);
     room.startMatch();
+  } else if (msg.type === 'set_mode') {
+    room.setGameMode(msg.mode);
+  } else if (msg.type === 'set_modifiers') {
+    room.setModifiers(msg.modifiers);
   } else if (msg.type === 'set_difficulty') {
     room.setDifficulty(msg.difficulty);
   } else if (msg.type === 'set_drill') {

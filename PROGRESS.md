@@ -25,3 +25,10 @@
 - Added Lobby ready states, kit color swatches, `Copy Link` (`?room=CODE` auto-join), ping indicator (`ping`/`pong` RTT), and designed error/connection states (`ROOM_NOT_FOUND`, `ROOM_FULL`, reconnecting).
 - Upgraded HUD with SVG circular stamina meter, contextual control hints that fade after 10s, and Settings for mouse sensitivity, Invert-Y, key rebinding, colorblind-safe palette, larger HUD, and gamepad menu navigation.
 - Verified with `npm run build` (0 errors).
+
+## Phase 5: Depth and Replay Value
+- Added 4 game modes (`classic`, `survival` +18s/goal, `time_attack` 120s, `skills` with combo/bicycle/long-range bonuses) and 5 server-authoritative lobby modifiers (`golden_ball`, `shrinking_goal`, `moving_goal`, `low_gravity`, `fast_ball`).
+- Created `src/progression.js` (`localStorage` XP/levels, daily challenges, personal records, achievements, unlockable kits/boots).
+- Added 3 attacker skill moves (`Q` Stepover, `C` Roulette, `X` Nutmeg) + Keeper Punch (`Q`) and Long Throw (`X`), mirrored in `server/physics.js` and `src/character.js`.
+- **Balance Report**: Bumped `PLAYER.walkSpeed` (`7.8 → 8.0`), `sprintSpeed` (`11.8 → 12.2`), `burstSpeed` (`16.4 → 16.8`), and `staminaRegen` (`22 → 23`) while lowering `sprintStaminaDrain` (`18 → 17`) and `burstStaminaCost` (`28 → 26`) so attackers can chain passes and still have burst stamina to attack the open corner against Pro/Legend keepers.
+- Verified with `npm run build` (0 errors) and server mode/modifier test (`MODES_OK`).

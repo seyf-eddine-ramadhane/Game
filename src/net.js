@@ -119,7 +119,7 @@ export class NetworkClient {
     });
   }
 
-  startSolo({ difficulty = 'pro', drill = null, preferredRole = 'att1' } = {}) {
+  startSolo({ difficulty = 'pro', drill = null, preferredRole = 'att1', mode = 'classic', modifiers = {} } = {}) {
     this._stopWs();
     this._stopWorker();
     this.snapshots = [];
@@ -130,8 +130,8 @@ export class NetworkClient {
     this.connected = true;
 
     this.worker.onmessage = (e) => this._handleMessage(e.data);
-    this._send({ type: 'create_room', preferredRole, difficulty, drill });
-    this._send({ type: 'start_match', difficulty, drill });
+    this._send({ type: 'create_room', preferredRole, difficulty, drill, mode, modifiers });
+    this._send({ type: 'start_match', difficulty, drill, mode, modifiers });
   }
 
   _send(obj) {
@@ -166,6 +166,14 @@ export class NetworkClient {
 
   setDifficulty(difficulty) {
     this._send({ type: 'set_difficulty', difficulty });
+  }
+
+  setMode(mode) {
+    this._send({ type: 'set_mode', mode });
+  }
+
+  setModifiers(modifiers) {
+    this._send({ type: 'set_modifiers', modifiers });
   }
 
   sendInput(payload) {

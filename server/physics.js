@@ -58,6 +58,7 @@ export function createEntityState(role) {
     callTimer: 0,
     botKickCooldown: 0,
     botCallCooldown: 0,
+    skillCooldown: 0,
     botPhase: Math.random() * Math.PI * 2,
     playerId: 'Bot',
     lastSeq: 0,
@@ -91,6 +92,8 @@ export function createBallState() {
       shooterId: null,
       onTarget: false,
       saved: false,
+      shotDist: 0,
+      isBicycle: false,
     },
   };
 }
@@ -200,10 +203,12 @@ export function stepAttacker(
   teammate = null,
   gk = null,
   difficulty = 'pro',
-  requiredPasses = PASS_CHAIN.requiredPasses
+  requiredPasses = PASS_CHAIN.requiredPasses,
+  modifiers = {}
 ) {
   if (ent.callTimer > 0) ent.callTimer = Math.max(0, ent.callTimer - dt);
   if (ent.dribbleMoveCooldown > 0) ent.dribbleMoveCooldown = Math.max(0, ent.dribbleMoveCooldown - dt);
+  if (ent.skillCooldown > 0) ent.skillCooldown = Math.max(0, ent.skillCooldown - dt);
   if (ent.botKickCooldown > 0) ent.botKickCooldown = Math.max(0, ent.botKickCooldown - dt);
   if (ent.botCallCooldown > 0) ent.botCallCooldown = Math.max(0, ent.botCallCooldown - dt);
   ent.botPhase = (ent.botPhase || 0) + dt * 1.4;
@@ -331,6 +336,35 @@ export function stepAttacker(
       ent.callTimer = 2.2;
     }
 
+    if (input.skillTriggered && ent.skillCooldown <= 0) {
+      ent.skillCooldown = PLAYER.skillCooldown;
+      const fwd = getForwardXZ(ent.yaw);
+      const rgt = getRightXZ(ent.yaw);
+      const d = Math.hypot(ball.x - ent.x, ball.z - ent.z);
+
+      if (input.skillTriggered === 'stepover') {
+        const side = moveX >= 0 ? 1 : -1;
+        ent.vx = rgt.x * side * 9.5 + fwd.x * 5.5;
+        ent.vz = rgt.z * side * 9.5 + fwd.z * 5.5;
+        events.push({ type: 'skill', role: ent.role, skill: 'stepover' });
+      } else if (input.skillTriggered === 'roulette') {
+        ent.vx = fwd.x * 9.0;
+        ent.vz = fwd.z * 9.0;
+        if (d <= 1.85 && !ball.heldByRole) {
+          ball.vx = fwd.x * 9.5;
+          ball.vz = fwd.z * 9.5;
+          registerAttackerTouch(ball, ent, events);
+        }
+        events.push({ type: 'skill', role: ent.role, skill: 'roulette' });
+      } else if (input.skillTriggered === 'nutmeg') {
+        if (d <= 1.85 && !ball.heldByRole) {
+          kickBall(ball, { x: fwd.x, y: 0.1, z: fwd.z }, 15.5, 1.5, ent.role);
+          registerAttackerTouch(ball, ent, events);
+        }
+        events.push({ type: 'skill', role: ent.role, skill: 'nutmeg' });
+      }
+    }
+
     if (input.dribbleMoveTriggered && ent.dribbleMoveCooldown <= 0 && !ball.heldByRole) {
       const d = Math.hypot(ball.x - ent.x, ball.z - ent.z);
       if (d <= PLAYER.dribbleMoveRange && ball.y <= 1.4) {
@@ -372,7 +406,8 @@ export function stepAttacker(
           speed = lerp(BALL.minKickSpeed, BALL.maxKickSpeed, ratio);
           lift = lerp(BALL.minKickLift, BALL.maxKickLift, ratio);
         }
-        kickBall(ball, aimDir, speed, lift, ent.role);
+        const speedScale = modifiers.fast_ball ? 1.25 : 1.0;
+        kickBall(ball, aimDir, speed * speedScale, lift, ent.role);
         registerAttackerTouch(ball, ent, events);
         const totalSpeed = Math.hypot(ball.vx, ball.vy, ball.vz);
         if (ratio >= SHOT.minPowerThreshold || totalSpeed >= SHOT.minBallSpeed) {
@@ -382,6 +417,8 @@ export function stepAttacker(
             shooterId: ent.playerId,
             onTarget: isShotOnTarget(ball),
             saved: false,
+            shotDist: Math.hypot(ball.x, ball.z - GOAL.zLine),
+            isBicycle: ball.y >= 0.85,
           };
         } else {
           ball.shot.active = false;
@@ -615,6 +652,22 @@ export function stepKeeper(gk, input, isBot, ball, events, dt, difficulty = 'pro
       }
     }
 
+    if (input.skillTriggered === 'stepover' && !gk.holdingBall && !ball.heldByRole) {
+      // Keeper Punch
+      const dist = Math.hypot(ball.x - gk.x, ball.z - gk.z);
+      if (dist <= 2.2 && ball.y <= 2.3) {
+        kickBall(ball, { x: fwd.x, y: 0.25, z: fwd.z }, 19.5, 5.2, null);
+        resetPassChain(ball);
+        events.push({ type: 'skill', role: 'gk', skill: 'punch' });
+      }
+    }
+
+    if (input.skillTriggered === 'nutmeg' && gk.holdingBall) {
+      // Keeper Long Throw
+      const aimDir = input.aimDir || { ...fwd, y: 0.35 };
+      releaseBall(aimDir, 21.0, 7.5);
+    }
+
     if (input.kickReleaseRatio !== null && input.kickReleaseRatio !== undefined && gk.holdingBall) {
       const ratio = clamp(input.kickReleaseRatio, 0, 1);
       const aimDir = input.aimDir || { ...fwd, y: 0.2 };
@@ -796,7 +849,17 @@ function collideBallSegment(ball, ax, ay, az, bx, by, bz, segRadius, events) {
   }
 }
 
-export function stepBall(ball, entities, inputsByRole, events, dt, requiredPasses = PASS_CHAIN.requiredPasses) {
+export function stepBall(
+  ball,
+  entities,
+  inputsByRole,
+  events,
+  dt,
+  requiredPasses = PASS_CHAIN.requiredPasses,
+  modifiers = {},
+  goalWidth = GOAL.width,
+  goalOffsetX = 0
+) {
   const gk = entities.gk;
   if (gk.holdingBall) {
     const fx = -Math.sin(gk.rotY);
@@ -824,7 +887,8 @@ export function stepBall(ball, entities, inputsByRole, events, dt, requiredPasse
     }
   }
 
-  ball.vy -= BALL.gravity * dt;
+  const grav = modifiers.low_gravity ? BALL.gravity * 0.55 : BALL.gravity;
+  ball.vy -= grav * dt;
   ball.x += ball.vx * dt;
   ball.y += ball.vy * dt;
   ball.z += ball.vz * dt;
@@ -979,20 +1043,22 @@ export function stepBall(ball, entities, inputsByRole, events, dt, requiredPasse
     }
   }
 
-  // Goal posts & crossbar
-  const hw = GOAL.width / 2;
+  // Goal posts & crossbar (respecting shrinking/moving goal modifiers)
+  const hw = goalWidth / 2;
+  const gx1 = goalOffsetX - hw;
+  const gx2 = goalOffsetX + hw;
   const gh = GOAL.height;
   const gz = GOAL.zLine;
   const pr = GOAL.postRadius;
-  collideBallSegment(ball, -hw, 0, gz, -hw, gh, gz, pr, events);
-  collideBallSegment(ball, hw, 0, gz, hw, gh, gz, pr, events);
-  collideBallSegment(ball, -hw, gh, gz, hw, gh, gz, pr, events);
+  collideBallSegment(ball, gx1, 0, gz, gx1, gh, gz, pr, events);
+  collideBallSegment(ball, gx2, 0, gz, gx2, gh, gz, pr, events);
+  collideBallSegment(ball, gx1, gh, gz, gx2, gh, gz, pr, events);
 
   // Arena walls & goal detection
   const r = BALL.radius;
-  const bounce = BALL.wallRestitution;
-  const halfGoalW = GOAL.width / 2 - r;
-  const inGoalX = Math.abs(ball.x) < halfGoalW;
+  const bounce = modifiers.fast_ball ? 0.9 : BALL.wallRestitution;
+  const halfGoalW = hw - r;
+  const inGoalX = Math.abs(ball.x - goalOffsetX) < halfGoalW;
   const inGoalY = ball.y < GOAL.height - r;
 
   if (ball.z < GOAL.zLine + r) {
@@ -1000,6 +1066,8 @@ export function stepBall(ball, entities, inputsByRole, events, dt, requiredPasse
       if (!ball.scored && ball.z < GOAL.zLine - r * 0.25) {
         ball.scored = true;
         ball.afterTouchTimer = 0;
+        const shotDist = ball.shot.shotDist || Math.hypot(ball.x, ball.z - GOAL.zLine);
+        const isBicycle = Boolean(ball.shot.isBicycle);
         ball.shot.active = false;
 
         if (ball.passChain.count >= requiredPasses) {
@@ -1008,6 +1076,8 @@ export function stepBall(ball, entities, inputsByRole, events, dt, requiredPasse
             scorerId: ball.passChain.lastAttackerId || ball.lastTouchId,
             assistId: ball.passChain.prevAttackerId || ball.prevTouchId,
             passCount: ball.passChain.count,
+            shotDist,
+            isBicycle,
             pos: { x: ball.x, y: ball.y, z: ball.z },
           });
         } else {
@@ -1022,11 +1092,11 @@ export function stepBall(ball, entities, inputsByRole, events, dt, requiredPasse
         ball.z = GOAL.zLine - GOAL.depth + r;
         ball.vz = -ball.vz * 0.35;
       }
-      if (ball.x < -halfGoalW) {
-        ball.x = -halfGoalW;
+      if (ball.x < goalOffsetX - halfGoalW) {
+        ball.x = goalOffsetX - halfGoalW;
         ball.vx = -ball.vx * 0.4;
-      } else if (ball.x > halfGoalW) {
-        ball.x = halfGoalW;
+      } else if (ball.x > goalOffsetX + halfGoalW) {
+        ball.x = goalOffsetX + halfGoalW;
         ball.vx = -ball.vx * 0.4;
       }
       if (ball.y > GOAL.height - r) {

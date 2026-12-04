@@ -1,5 +1,5 @@
 import { soundFX } from './audio.js';
-import { DEFAULT_KEYBINDS, JUICE } from './config.js';
+import { DEFAULT_KEYBINDS, GAME_MODES, JUICE, MODIFIERS } from './config.js';
 
 const ROLE_LABELS = {
   att1: 'Attacker 1 (Teal)',
@@ -125,7 +125,14 @@ export function createUI(container) {
       <!-- TAB: PLAY (SOLO / TUTORIAL) -->
       <div id="tab-play">
         <input type="text" maxlength="16" class="name-input" id="player-name-input" placeholder="Your Player Name" />
+        <div id="prog-summary" style="font-size:11px; color:#94a3b8; margin-bottom:8px;"></div>
         <div class="solo-section" id="solo-panel">
+          <div class="solo-row">
+            <button type="button" class="pref-btn active" data-mode="classic">Classic</button>
+            <button type="button" class="pref-btn" data-mode="survival">Survival</button>
+            <button type="button" class="pref-btn" data-mode="time_attack">Time Attack</button>
+            <button type="button" class="pref-btn" data-mode="skills">Skills</button>
+          </div>
           <div class="solo-row">
             <button type="button" class="pref-btn" data-diff="rookie">Rookie</button>
             <button type="button" class="pref-btn active" data-diff="pro">Pro</button>
@@ -136,6 +143,13 @@ export function createUI(container) {
             <button type="button" class="pref-btn" data-drill="shooting">Shooting</button>
             <button type="button" class="pref-btn" data-drill="passing">Passing</button>
             <button type="button" class="pref-btn" data-drill="keeper">Keeper Saves</button>
+          </div>
+          <div class="solo-row" id="modifiers-row">
+            <button type="button" class="pref-btn" data-mod="golden_ball">Golden Ball</button>
+            <button type="button" class="pref-btn" data-mod="shrinking_goal">Shrinking Goal</button>
+            <button type="button" class="pref-btn" data-mod="moving_goal">Moving Goal</button>
+            <button type="button" class="pref-btn" data-mod="low_gravity">Low Gravity</button>
+            <button type="button" class="pref-btn" data-mod="fast_ball">Fast Ball</button>
           </div>
           <div class="solo-row">
             <button type="button" class="ui-btn" id="btn-solo">Play Solo</button>
@@ -293,6 +307,9 @@ export function createUI(container) {
   };
 
   const nameInput = overlay.querySelector('#player-name-input');
+  const progSummary = overlay.querySelector('#prog-summary');
+  const modeBtns = overlay.querySelectorAll('.pref-btn[data-mode]');
+  const modBtns = overlay.querySelectorAll('.pref-btn[data-mod]');
   const connectPanel = overlay.querySelector('#connect-panel');
   const roomPanel = overlay.querySelector('#room-panel');
   const btnSolo = overlay.querySelector('#btn-solo');
@@ -475,8 +492,27 @@ export function createUI(container) {
   let handlers = {};
   let selectedDifficulty = 'pro';
   let selectedDrill = '';
+  let selectedMode = 'classic';
+  let selectedModifiers = {};
   let currentRoomCode = '';
   let gpFocusIdx = 0;
+
+  modeBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedMode = btn.dataset.mode;
+      modeBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      if (handlers.onModeChange) handlers.onModeChange(selectedMode);
+    });
+  });
+
+  modBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.mod;
+      selectedModifiers[m] = !selectedModifiers[m];
+      btn.classList.toggle('active', selectedModifiers[m]);
+      if (handlers.onModifiersChange) handlers.onModifiersChange({ ...selectedModifiers });
+    });
+  });
 
   diffBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -499,6 +535,8 @@ export function createUI(container) {
       handlers.onPlaySolo({
         difficulty: selectedDifficulty,
         drill: selectedDrill || null,
+        mode: selectedMode,
+        modifiers: { ...selectedModifiers },
         playerName: nameInput.value.trim(),
       });
     }
@@ -661,6 +699,11 @@ export function createUI(container) {
     },
     setError(msg) {
       lobbyError.textContent = msg || '';
+    },
+    updateProgression(summary) {
+      if (!summary) return;
+      const dailyTxt = summary.dailies.map((d) => `${d.label}: ${d.current}/${d.target}`).join(' • ');
+      progSummary.textContent = `Lv.${summary.level} (${summary.xp} XP) • Best Chain: ${summary.records.bestChain} • ${dailyTxt}`;
     },
     setConnectionStatus(statusText) {
       overlayTag.textContent = statusText;

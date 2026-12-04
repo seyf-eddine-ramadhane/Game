@@ -29,6 +29,7 @@ export class InputManager {
     this._p1SlideQueued = false;
     this._p1GrabThrowQueued = false;
     this._p1RoleSwapQueued = false;
+    this._p1SkillQueued = null;
     this._p1QuickChatQueued = null;
 
     this._p1Charging = false;
@@ -85,6 +86,10 @@ export class InputManager {
         e.preventDefault();
         this._p1RoleSwapQueued = true;
       }
+
+      if (e.code === this.binds.skillStepover) this._p1SkillQueued = 'stepover';
+      if (e.code === this.binds.skillRoulette) this._p1SkillQueued = 'roulette';
+      if (e.code === this.binds.skillNutmeg) this._p1SkillQueued = 'nutmeg';
 
       if (QUICK_CHAT[e.code]) {
         this._p1QuickChatQueued = QUICK_CHAT[e.code];
@@ -169,6 +174,7 @@ export class InputManager {
     const slideTriggered = this._p1SlideQueued;
     const grabThrowTriggered = this._p1GrabThrowQueued;
     const roleSwapTriggered = this._p1RoleSwapQueued;
+    const skillTriggered = this._p1SkillQueued;
     const quickChatMessage = this._p1QuickChatQueued;
     const kickReleaseRatio = this._p1ReleasedChargeRatio;
 
@@ -181,6 +187,7 @@ export class InputManager {
     this._p1SlideQueued = false;
     this._p1GrabThrowQueued = false;
     this._p1RoleSwapQueued = false;
+    this._p1SkillQueued = null;
     this._p1QuickChatQueued = null;
     this._p1ReleasedChargeRatio = null;
 
@@ -206,6 +213,7 @@ export class InputManager {
       slideTriggered,
       grabThrowTriggered,
       roleSwapTriggered,
+      skillTriggered,
       quickChatMessage,
       snapTriggered,
       debugKickTriggered,
@@ -319,6 +327,7 @@ export class InputManager {
       slideTriggered,
       grabThrowTriggered,
       roleSwapTriggered,
+      skillTriggered,
       quickChatMessage,
       snapTriggered,
     };

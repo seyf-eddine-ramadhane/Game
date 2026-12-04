@@ -1,4 +1,4 @@
-import { GOAL, MATCH, PASS_CHAIN } from '../src/config.js';
+import { GAME_MODES, GOAL, MATCH, PASS_CHAIN } from '../src/config.js';
 import {
   createBallState,
   createEntityState,
@@ -32,12 +32,15 @@ export class Room {
     this.matchState = 'LOBBY';
     this.difficulty = 'pro';
     this.drill = null; // null | 'shooting' | 'passing' | 'keeper'
+    this.gameMode = 'classic'; // 'classic' | 'survival' | 'time_attack' | 'skills'
+    this.modifiers = {}; // { golden_ball, shrinking_goal, moving_goal, low_gravity, fast_ball }
     this.goals = 0;
     this.saves = 0;
     this.totalPasses = 0;
     this.bestPassChain = 0;
     this.goalTimeline = [];
     this.roundTimeLeft = MATCH.roundDurationSeconds;
+    this.elapsedSimTime = 0;
     this.countdownTimer = 0;
     this.freezeTimer = 0;
     this.pendingSaveRotation = null;
@@ -186,6 +189,18 @@ export class Room {
     this.drill = drill || null;
   }
 
+  setGameMode(mode) {
+    if (GAME_MODES[mode]) {
+      this.gameMode = mode;
+      this.broadcastRoomState();
+    }
+  }
+
+  setModifiers(mods) {
+    this.modifiers = { ...(mods || {}) };
+    this.broadcastRoomState();
+  }
+
   _getRequiredPasses() {
     if (this.drill === 'passing') return 2;
     if (this.drill === 'shooting') return 0;
@@ -193,12 +208,14 @@ export class Room {
   }
 
   startMatch() {
+    const modeCfg = GAME_MODES[this.gameMode] || GAME_MODES.classic;
     this.goals = 0;
     this.saves = 0;
     this.totalPasses = 0;
     this.bestPassChain = 0;
     this.goalTimeline = [];
-    this.roundTimeLeft = MATCH.roundDurationSeconds;
+    this.elapsedSimTime = 0;
+    this.roundTimeLeft = modeCfg.duration;
     this.playerStats.clear();
     this._syncEntityPlayerIds();
     resetEntities(this.entities, this.ball, this.drill);
@@ -241,8 +258,15 @@ export class Room {
         this.matchState = 'ROUND_END';
         this.broadcastRoomState();
       } else {
+        this.elapsedSimTime += dt;
         const events = [];
         const reqPasses = this._getRequiredPasses();
+        const goalWidth = this.modifiers.shrinking_goal
+          ? Math.max(4.4, GOAL.width - this.goals * 0.45)
+          : GOAL.width;
+        const goalOffsetX = this.modifiers.moving_goal
+          ? Math.sin(this.elapsedSimTime * 1.35) * 3.2
+          : 0;
 
         for (const role of ['att1', 'att2']) {
           const isBot = !this.slots[role];
@@ -259,7 +283,8 @@ export class Room {
             teammate,
             this.entities.gk,
             this.difficulty,
-            reqPasses
+            reqPasses,
+            this.modifiers
           );
         }
 
@@ -269,7 +294,7 @@ export class Room {
         stepKeeper(this.entities.gk, gkInp, gkIsBot, this.ball, events, dt, this.difficulty);
 
         resolveAttackerVsAttacker(this.entities.att1, this.entities.att2);
-        stepBall(this.ball, this.entities, this.inputs, events, dt, reqPasses);
+        stepBall(this.ball, this.entities, this.inputs, events, dt, reqPasses, this.modifiers, goalWidth, goalOffsetX);
 
         for (const role of ROLES) {
           if (this.inputs[role]) {
@@ -303,12 +328,21 @@ export class Room {
             this.matchState = 'NO_GOAL_FREEZE';
             this.freezeTimer = PASS_CHAIN.noGoalFreezeSeconds;
           } else if (ev.type === 'goal') {
-            let points = 1;
-            if (PASS_CHAIN.comboEnabled && ev.passCount >= PASS_CHAIN.comboMinPasses) {
+            const modeCfg = GAME_MODES[this.gameMode] || GAME_MODES.classic;
+            let points = this.modifiers.golden_ball ? 2 : 1;
+            const comboActive = PASS_CHAIN.comboEnabled || this.gameMode === 'skills';
+            if (comboActive && ev.passCount >= PASS_CHAIN.comboMinPasses) {
               points += PASS_CHAIN.comboBonusPoints;
               ev.isCombo = true;
             }
+            if (this.gameMode === 'skills') {
+              if (ev.isBicycle) points += 1;
+              if ((ev.shotDist || 0) >= 14) points += 1;
+            }
             this.goals += points;
+            if (modeCfg.timePerGoal > 0) {
+              this.roundTimeLeft += modeCfg.timePerGoal;
+            }
             if (ev.scorerId) {
               this._ensureStats(ev.scorerId).goals += 1;
             }
@@ -316,7 +350,7 @@ export class Room {
               this._ensureStats(ev.assistId).assists += 1;
             }
             this.goalTimeline.push({
-              timeElapsed: Math.round(MATCH.roundDurationSeconds - this.roundTimeLeft),
+              timeElapsed: Math.round(this.elapsedSimTime),
               scorerId: ev.scorerId || 'Team',
               assistId: ev.assistId || null,
               passCount: ev.passCount || 0,
@@ -347,7 +381,8 @@ export class Room {
     } else if (this.matchState === 'GOAL_FREEZE') {
       this.freezeTimer -= dt;
       if (this.freezeTimer <= 0) {
-        if (this.goals >= MATCH.goalsToWin) {
+        const modeCfg = GAME_MODES[this.gameMode] || GAME_MODES.classic;
+        if (this.goals >= modeCfg.goalsToWin) {
           this.matchState = 'ROUND_END';
           this.broadcastRoomState();
         } else {
@@ -424,6 +459,14 @@ export class Room {
       type: 'snapshot',
       t: Date.now(),
       matchState: this.matchState,
+      gameMode: this.gameMode,
+      modifiers: this.modifiers,
+      activeGoalWidth: this.modifiers.shrinking_goal
+        ? Math.max(4.4, GOAL.width - this.goals * 0.45)
+        : GOAL.width,
+      activeGoalOffsetX: this.modifiers.moving_goal
+        ? Math.sin(this.elapsedSimTime * 1.35) * 3.2
+        : 0,
       difficulty: this.difficulty,
       drill: this.drill,
       requiredPasses: this._getRequiredPasses(),

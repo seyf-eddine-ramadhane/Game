@@ -14,6 +14,7 @@ import { Goalkeeper } from './keeper.js';
 import { NetworkClient } from './net.js';
 import { Player } from './player.js';
 import { createImpactPass } from './postfx.js';
+import { ProgressionManager } from './progression.js';
 import { ReplayManager } from './replay.js';
 import { TutorialManager } from './tutorial.js';
 import { createUI } from './ui.js';
@@ -60,6 +61,7 @@ const {
   arenaGroup,
   themeManager,
   sunLight,
+  activeGoalGroup,
   goalNetMat,
   goalFrameMat,
   triggerNetRipple,
@@ -69,6 +71,8 @@ const celebration = new GoalCelebration(scene, goalNetMat);
 const vfx = new VfxManager(scene);
 const raycastTargets = [arenaGroup];
 const ui = createUI(app);
+const progression = new ProgressionManager();
+ui.updateProgression(progression.getSummary());
 const replay = new ReplayManager(3500);
 const tutorial = new TutorialManager();
 const inputManager = new InputManager();
@@ -173,8 +177,16 @@ net.onEvent = (ev) => {
     if (!reduceMotion) chromaticAmount = JUICE.chromaticMax;
   } else if (ev.type === 'near_miss') {
     soundFX.groanCrowd();
+  } else if (ev.type === 'skill') {
+    const map = { stepover: 'STEPOVER', roulette: 'ROULETTE', nutmeg: 'NUTMEG', punch: 'PUNCH' };
+    const ent = entities[ev.role];
+    if (ent && map[ev.skill]) {
+      ent.character.triggerAction(map[ev.skill], 0.42);
+    }
   } else if (ev.type === 'pass_complete') {
     soundFX.playPass(ev.count || 1);
+    progression.recordPass(ev.count || 1);
+    ui.updateProgression(progression.getSummary());
     linkPulseTimer = 0.45;
     if (ev.receiverRole && entities[ev.receiverRole]?.triggerPassPopup) {
       entities[ev.receiverRole].triggerPassPopup();
@@ -187,6 +199,8 @@ net.onEvent = (ev) => {
     camCtrl.addShake(0.22, 0.25);
   } else if (ev.type === 'save') {
     soundFX.playSave(Boolean(ev.isCatch), ev.pos || null);
+    progression.recordSave();
+    ui.updateProgression(progression.getSummary());
     ball.triggerSquash(0.28);
     ui.triggerImpactFlash('save');
     camCtrl.addShake(FEEL.shotShakeIntensity * 1.2, 0.22, ev.pos ? { x: ev.pos.x - cam.position.x, z: ev.pos.z - cam.position.z } : null);
@@ -196,6 +210,11 @@ net.onEvent = (ev) => {
     ui.showSaveBanner(`SAVE! ${ev.shooterId || 'Attacker'} is now the keeper`);
   } else if (ev.type === 'goal') {
     soundFX.playGoal(ev.pos || null);
+    progression.recordGoal({
+      timeElapsed: Math.round(MATCH.roundDurationSeconds - (net.latestSnapshot?.roundTimeLeft ?? 0)),
+      shotDist: ev.shotDist || 0,
+    });
+    ui.updateProgression(progression.getSummary());
     triggerNetRipple();
     const poses = ['CELEBRATE_1', 'CELEBRATE_2', 'CELEBRATE_3'];
     entities.att1.character.triggerAction(poses[Math.floor(Math.random() * poses.length)], 1.4);
@@ -228,13 +247,19 @@ net.onConnectionChange = (isConn) => {
 
 // UI handlers
 ui.setHandlers({
-  onPlaySolo: ({ difficulty, drill }) => {
+  onPlaySolo: ({ difficulty, drill, mode, modifiers }) => {
     const preferredRole = drill === 'keeper' ? 'gk' : 'att1';
     tutorial.stop(false);
     ui.updateTutorial(null);
     camCtrl.requestLock();
-    net.startSolo({ difficulty, drill, preferredRole });
+    net.startSolo({ difficulty, drill, mode, modifiers, preferredRole });
     ui.hideOverlay();
+  },
+  onModeChange: (mode) => {
+    if (net.roomCode) net.setMode(mode);
+  },
+  onModifiersChange: (mods) => {
+    if (net.roomCode) net.setModifiers(mods);
   },
   onDifficultyChange: (diff) => {
     if (net.isSolo) net.setDifficulty(diff);
@@ -498,6 +523,7 @@ function animate() {
       callTriggered: p1Input.callTriggered,
       slideTriggered: p1Input.slideTriggered,
       grabThrowTriggered: p1Input.grabThrowTriggered,
+      skillTriggered: p1Input.skillTriggered,
       aimDir,
     });
   }
@@ -671,6 +697,19 @@ function animate() {
 
   const ballSpeed = snap ? Math.hypot(snap.ball.vx, snap.ball.vy, snap.ball.vz) : 0;
   ball.updateVFX(cam.position, ballSpeed, dt);
+
+  // Modifier visuals: Golden Ball & Shrinking/Moving Goal
+  if (snap?.modifiers?.golden_ball) {
+    ball.mesh.material.color.setHex(0xffd166);
+    ball.auraMat.color.setHex(0xffd166);
+  } else {
+    ball.mesh.material.color.setHex(0xffffff);
+    ball.auraMat.color.setHex(0x39ff88);
+  }
+  if (snap?.activeGoalWidth) {
+    activeGoalGroup.scale.x = snap.activeGoalWidth / 7.4;
+    activeGoalGroup.position.x = snap.activeGoalOffsetX || 0;
+  }
 
   for (const role of ['att1', 'att2', 'gk']) {
     entities[role].updateNameTag(cam.position, role !== myRole);

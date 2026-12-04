@@ -570,6 +570,7 @@ export function createArena(scene) {
     arenaGroup,
     themeManager,
     sunLight: sun,
+    activeGoalGroup: activeGoal.goalGroup,
     goalNetMat: activeGoal.netMat,
     goalFrameMat: activeGoal.postMat,
     triggerNetRipple,

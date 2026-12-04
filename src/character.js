@@ -460,6 +460,25 @@ export class LowPolyCharacter {
       const t = 1 - this.actionTimer / Math.max(0.01, this.actionDuration);
       bodyY = Math.sin(t * Math.PI) * 1.1;
       bodyRotX = t * Math.PI * 2;
+    } else if (this.state === 'STEPOVER') {
+      const t = 1 - this.actionTimer / Math.max(0.01, this.actionDuration);
+      lLegX = Math.sin(t * Math.PI * 2) * 0.9;
+      rLegX = -Math.sin(t * Math.PI * 2) * 0.9;
+      bodyRotY = Math.sin(t * Math.PI * 2) * 0.45;
+    } else if (this.state === 'ROULETTE') {
+      const t = 1 - this.actionTimer / Math.max(0.01, this.actionDuration);
+      bodyRotY = t * Math.PI * 2;
+      lArmZ = 0.65;
+      rArmZ = -0.65;
+    } else if (this.state === 'NUTMEG') {
+      const t = 1 - this.actionTimer / Math.max(0.01, this.actionDuration);
+      rLegX = -1.25 * Math.sin(t * Math.PI);
+      bodyRotX = -0.25 * Math.sin(t * Math.PI);
+    } else if (this.state === 'PUNCH') {
+      const t = 1 - this.actionTimer / Math.max(0.01, this.actionDuration);
+      rArmX = -2.4 * Math.sin(t * Math.PI);
+      lArmX = -2.4 * Math.sin(t * Math.PI);
+      bodyY = Math.sin(t * Math.PI) * 0.45;
     }
 
     const blend = Math.min(1, 18 * dt);

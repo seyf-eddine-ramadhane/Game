@@ -34,26 +34,27 @@ export const SHOT = {
 export const PLAYER = {
   radius: 0.42,
   bodyHeight: 0.95, // Cylinder section; total height = bodyHeight + 2 * radius
-  walkSpeed: 7.8,
-  sprintSpeed: 11.8,
-  burstSpeed: 16.4,
-  dribbleStanceSpeed: 5.4,
-  acceleration: 36.0,
-  damping: 13.0,
-  turnSpeed: 13.0,
+  walkSpeed: 8.0,
+  sprintSpeed: 12.2,
+  burstSpeed: 16.8,
+  dribbleStanceSpeed: 5.6,
+  acceleration: 38.0,
+  damping: 13.5,
+  turnSpeed: 13.5,
   doubleTapWindowMs: 280,
   burstDuration: 0.42,
   maxStamina: 100,
-  sprintStaminaDrain: 18.0, // Per second while sprinting
-  burstStaminaCost: 28.0,
-  staminaRegen: 22.0, // Per second when not sprinting/bursting
+  sprintStaminaDrain: 17.0,
+  burstStaminaCost: 26.0,
+  staminaRegen: 23.0,
   dribbleMoveCooldown: 0.45,
   dribbleMoveRange: 1.75,
-  dribbleMoveSpeed: 11.2,
+  dribbleMoveSpeed: 11.4,
   dribbleMoveLift: 1.4,
   dribbleStanceRange: 1.35,
   dribbleStanceHoldDist: 0.86,
   dribbleStancePull: 16.0,
+  skillCooldown: 1.1,
   p1Spawn: { x: -3.0, y: 0, z: 8.0 },
   p2Spawn: { x: 3.0, y: 0, z: 8.0 },
 };
@@ -246,6 +247,24 @@ export const DEFAULT_KEYBINDS = {
   grabThrow: 'KeyV',
   snapBall: 'KeyR',
   roleSwap: 'Tab',
+  skillStepover: 'KeyQ',
+  skillRoulette: 'KeyC',
+  skillNutmeg: 'KeyX',
+};
+
+export const GAME_MODES = {
+  classic: { label: 'Classic', duration: 90, goalsToWin: 5, timePerGoal: 0 },
+  survival: { label: 'Survival', duration: 45, goalsToWin: 99, timePerGoal: 18 },
+  time_attack: { label: 'Time Attack', duration: 120, goalsToWin: 99, timePerGoal: 0 },
+  skills: { label: 'Skills Challenge', duration: 90, goalsToWin: 8, timePerGoal: 0 },
+};
+
+export const MODIFIERS = {
+  golden_ball: 'Golden Ball (2x)',
+  shrinking_goal: 'Shrinking Goal',
+  moving_goal: 'Moving Goal',
+  low_gravity: 'Low Gravity',
+  fast_ball: 'Fast Ball',
 };
 
 export const CAMERA = {
