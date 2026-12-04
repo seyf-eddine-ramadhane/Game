@@ -1,0 +1,440 @@
+import { GOAL, MATCH, PASS_CHAIN } from '../src/config.js';
+import {
+  createBallState,
+  createEntityState,
+  resetEntities,
+  resolveAttackerVsAttacker,
+  stepAttacker,
+  stepBall,
+  stepKeeper,
+} from './physics.js';
+
+const ROLES = ['att1', 'att2', 'gk'];
+
+export class Room {
+  constructor(code, onEmpty) {
+    this.code = code;
+    this.onEmpty = onEmpty;
+
+    this.slots = { att1: null, att2: null, gk: null };
+    this.inputs = { att1: null, att2: null, gk: null };
+    this.playerStats = new Map(); // playerId -> { playerId, goals, saves, assists }
+    this.playerNumberSeq = 1;
+
+    this.entities = {
+      att1: createEntityState('att1'),
+      att2: createEntityState('att2'),
+      gk: createEntityState('gk'),
+    };
+    this.ball = createBallState();
+
+    // State machine: LOBBY | COUNTDOWN | PLAYING | SAVE_FREEZE | GOAL_FREEZE | RESET | ROUND_END
+    this.matchState = 'LOBBY';
+    this.difficulty = 'pro';
+    this.drill = null; // null | 'shooting' | 'passing' | 'keeper'
+    this.goals = 0;
+    this.saves = 0;
+    this.totalPasses = 0;
+    this.bestPassChain = 0;
+    this.roundTimeLeft = MATCH.roundDurationSeconds;
+    this.countdownTimer = 0;
+    this.freezeTimer = 0;
+    this.pendingSaveRotation = null;
+    this.freezeBanner = '';
+
+    this._pendingEvents = [];
+    this._tickCount = 0;
+    this._interval = setInterval(() => this.tick(1 / 60), 1000 / 60);
+  }
+
+  _ensureStats(playerId) {
+    if (!this.playerStats.has(playerId)) {
+      this.playerStats.set(playerId, {
+        playerId,
+        goals: 0,
+        saves: 0,
+        assists: 0,
+      });
+    }
+    return this.playerStats.get(playerId);
+  }
+
+  _syncEntityPlayerIds() {
+    for (const role of ROLES) {
+      const client = this.slots[role];
+      const pid = client ? client.playerId : `Bot (${role.toUpperCase()})`;
+      this.entities[role].playerId = pid;
+      this._ensureStats(pid);
+    }
+  }
+
+  addClient(ws, clientId, preferredRole = null) {
+    let assigned = null;
+    if (preferredRole && ROLES.includes(preferredRole) && !this.slots[preferredRole]) {
+      assigned = preferredRole;
+    } else {
+      assigned = ROLES.find((r) => !this.slots[r]) || null;
+    }
+
+    if (!assigned) return null;
+
+    const playerId = `Player ${this.playerNumberSeq++}`;
+    const client = { ws, id: clientId, playerId, role: assigned };
+    this.slots[assigned] = client;
+    this.inputs[assigned] = null;
+    this._syncEntityPlayerIds();
+    this.broadcastRoomState();
+    return client;
+  }
+
+  removeClient(client) {
+    if (!client) return;
+    if (this.slots[client.role] === client) {
+      this.slots[client.role] = null;
+      this.inputs[client.role] = null;
+    }
+
+    const humanCount = ROLES.filter((r) => this.slots[r] !== null).length;
+    if (humanCount === 0) {
+      this.dispose();
+      if (this.onEmpty) this.onEmpty(this.code);
+    } else {
+      this._syncEntityPlayerIds();
+      this.broadcastRoomState();
+    }
+  }
+
+  swapRole(client, targetRole = null) {
+    const oldRole = client.role;
+    const nextRole =
+      targetRole && ROLES.includes(targetRole)
+        ? targetRole
+        : ROLES[(ROLES.indexOf(oldRole) + 1) % ROLES.length];
+
+    if (nextRole === oldRole) return;
+
+    const otherClient = this.slots[nextRole];
+    this.slots[nextRole] = client;
+    client.role = nextRole;
+
+    if (otherClient) {
+      this.slots[oldRole] = otherClient;
+      otherClient.role = oldRole;
+    } else {
+      this.slots[oldRole] = null;
+    }
+
+    this.inputs[oldRole] = null;
+    this.inputs[nextRole] = null;
+    this._syncEntityPlayerIds();
+    this.broadcastRoomState();
+  }
+
+  _rotateShooterAndKeeper(shooterRole) {
+    if (shooterRole !== 'att1' && shooterRole !== 'att2') return;
+    const shooterClient = this.slots[shooterRole];
+    const keeperClient = this.slots.gk;
+
+    this.slots.gk = shooterClient;
+    if (shooterClient) shooterClient.role = 'gk';
+
+    this.slots[shooterRole] = keeperClient;
+    if (keeperClient) keeperClient.role = shooterRole;
+
+    this.inputs.gk = null;
+    this.inputs[shooterRole] = null;
+    this._syncEntityPlayerIds();
+    this.broadcastRoomState();
+  }
+
+  handleInput(client, payload) {
+    const role = client.role;
+    const prev = this.inputs[role] || {};
+
+    this.inputs[role] = {
+      ...payload,
+      seq: payload.seq ?? prev.seq ?? 0,
+      burstTriggered: Boolean(prev.burstTriggered || payload.burstTriggered),
+      dribbleMoveTriggered: Boolean(prev.dribbleMoveTriggered || payload.dribbleMoveTriggered),
+      shortPassTriggered: Boolean(prev.shortPassTriggered || payload.shortPassTriggered),
+      callTriggered: Boolean(prev.callTriggered || payload.callTriggered),
+      slideTriggered: Boolean(prev.slideTriggered || payload.slideTriggered),
+      grabThrowTriggered: Boolean(prev.grabThrowTriggered || payload.grabThrowTriggered),
+      kickReleaseRatio:
+        payload.kickReleaseRatio !== null && payload.kickReleaseRatio !== undefined
+          ? payload.kickReleaseRatio
+          : prev.kickReleaseRatio ?? null,
+    };
+  }
+
+  setDifficulty(diff) {
+    if (diff === 'rookie' || diff === 'pro' || diff === 'legend') {
+      this.difficulty = diff;
+    }
+  }
+
+  setDrill(drill) {
+    this.drill = drill || null;
+  }
+
+  _getRequiredPasses() {
+    if (this.drill === 'passing') return 2;
+    if (this.drill === 'shooting') return 0;
+    return PASS_CHAIN.requiredPasses;
+  }
+
+  startMatch() {
+    this.goals = 0;
+    this.saves = 0;
+    this.totalPasses = 0;
+    this.bestPassChain = 0;
+    this.roundTimeLeft = MATCH.roundDurationSeconds;
+    this.playerStats.clear();
+    this._syncEntityPlayerIds();
+    resetEntities(this.entities, this.ball, this.drill);
+    this.matchState = 'COUNTDOWN';
+    this.countdownTimer = MATCH.countdownSeconds;
+    this.pendingSaveRotation = null;
+    this.freezeBanner = '';
+    this.broadcastRoomState();
+  }
+
+  triggerDebugKick() {
+    if (this.matchState !== 'PLAYING') return;
+    const cornerX = (Math.random() - 0.5) * (GOAL.width - 1.4);
+    const dx = cornerX - this.ball.x;
+    const dy = 1.1 - this.ball.y;
+    const dz = GOAL.zLine - this.ball.z;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    this.ball.vx = (dx / len) * 22.0;
+    this.ball.vy = 2.2;
+    this.ball.vz = (dz / len) * 22.0;
+    this.ball.shot = {
+      active: true,
+      shooterRole: 'att1',
+      shooterId: this.entities.att1.playerId,
+      onTarget: true,
+      saved: false,
+    };
+    this._pendingEvents.push({ type: 'kick', power: 0.85 });
+  }
+
+  tick(dt) {
+    if (this.matchState === 'COUNTDOWN') {
+      this.countdownTimer -= dt;
+      if (this.countdownTimer <= -0.45) {
+        this.matchState = 'PLAYING';
+      }
+    } else if (this.matchState === 'PLAYING') {
+      this.roundTimeLeft = Math.max(0, this.roundTimeLeft - dt);
+      if (this.roundTimeLeft <= 0) {
+        this.matchState = 'ROUND_END';
+        this.broadcastRoomState();
+      } else {
+        const events = [];
+        const reqPasses = this._getRequiredPasses();
+
+        for (const role of ['att1', 'att2']) {
+          const isBot = !this.slots[role];
+          const inp = this.inputs[role];
+          const teammate = role === 'att1' ? this.entities.att2 : this.entities.att1;
+          if (inp && inp.seq) this.entities[role].lastSeq = inp.seq;
+          stepAttacker(
+            this.entities[role],
+            inp,
+            isBot,
+            this.ball,
+            events,
+            dt,
+            teammate,
+            this.entities.gk,
+            this.difficulty,
+            reqPasses
+          );
+        }
+
+        const gkIsBot = !this.slots.gk;
+        const gkInp = this.inputs.gk;
+        if (gkInp && gkInp.seq) this.entities.gk.lastSeq = gkInp.seq;
+        stepKeeper(this.entities.gk, gkInp, gkIsBot, this.ball, events, dt, this.difficulty);
+
+        resolveAttackerVsAttacker(this.entities.att1, this.entities.att2);
+        stepBall(this.ball, this.entities, this.inputs, events, dt, reqPasses);
+
+        for (const role of ROLES) {
+          if (this.inputs[role]) {
+            this.inputs[role].burstTriggered = false;
+            this.inputs[role].dribbleMoveTriggered = false;
+            this.inputs[role].shortPassTriggered = false;
+            this.inputs[role].callTriggered = false;
+            this.inputs[role].slideTriggered = false;
+            this.inputs[role].grabThrowTriggered = false;
+            this.inputs[role].kickReleaseRatio = null;
+          }
+        }
+
+        for (const ev of events) {
+          if (ev.type === 'pass_complete') {
+            this.totalPasses += 1;
+            if (ev.count > this.bestPassChain) {
+              this.bestPassChain = ev.count;
+            }
+          } else if (ev.type === 'save') {
+            this.saves += 1;
+            const gkStats = this._ensureStats(ev.keeperId || this.entities.gk.playerId);
+            gkStats.saves += 1;
+            const shooterLabel = ev.shooterId || 'Attacker';
+            this.freezeBanner = `SAVE! ${shooterLabel} is now the keeper`;
+            this.pendingSaveRotation = ev.shooterRole;
+            this.matchState = 'SAVE_FREEZE';
+            this.freezeTimer = MATCH.saveFreezeSeconds;
+          } else if (ev.type === 'no_goal') {
+            this.freezeBanner = 'NO GOAL - pass to your teammate first';
+            this.matchState = 'NO_GOAL_FREEZE';
+            this.freezeTimer = PASS_CHAIN.noGoalFreezeSeconds;
+          } else if (ev.type === 'goal') {
+            let points = 1;
+            if (PASS_CHAIN.comboEnabled && ev.passCount >= PASS_CHAIN.comboMinPasses) {
+              points += PASS_CHAIN.comboBonusPoints;
+              ev.isCombo = true;
+            }
+            this.goals += points;
+            if (ev.scorerId) {
+              this._ensureStats(ev.scorerId).goals += 1;
+            }
+            if (ev.assistId) {
+              this._ensureStats(ev.assistId).assists += 1;
+            }
+            this.freezeBanner = '';
+            this.matchState = 'GOAL_FREEZE';
+            this.freezeTimer = MATCH.goalFreezeSeconds;
+          }
+          this._pendingEvents.push(ev);
+        }
+      }
+    } else if (this.matchState === 'NO_GOAL_FREEZE') {
+      this.freezeTimer -= dt;
+      if (this.freezeTimer <= 0) {
+        this.freezeBanner = '';
+        this.matchState = 'RESET';
+      }
+    } else if (this.matchState === 'SAVE_FREEZE') {
+      this.freezeTimer -= dt;
+      if (this.freezeTimer <= 0) {
+        if (this.pendingSaveRotation) {
+          this._rotateShooterAndKeeper(this.pendingSaveRotation);
+          this.pendingSaveRotation = null;
+        }
+        this.freezeBanner = '';
+        this.matchState = 'RESET';
+      }
+    } else if (this.matchState === 'GOAL_FREEZE') {
+      this.freezeTimer -= dt;
+      if (this.freezeTimer <= 0) {
+        if (this.goals >= MATCH.goalsToWin) {
+          this.matchState = 'ROUND_END';
+          this.broadcastRoomState();
+        } else {
+          this.matchState = 'RESET';
+        }
+      }
+    } else if (this.matchState === 'RESET') {
+      resetEntities(this.entities, this.ball, this.drill);
+      this.matchState = 'PLAYING';
+    }
+
+    this._tickCount += 1;
+    if (this._tickCount % 2 === 0) {
+      this.broadcastSnapshot();
+    }
+  }
+
+  getStatsSnapshot() {
+    return ROLES.map((role) => {
+      const pid = this.entities[role].playerId;
+      const st = this._ensureStats(pid);
+      return {
+        role,
+        playerId: pid,
+        isHuman: Boolean(this.slots[role]),
+        goals: st.goals,
+        saves: st.saves,
+        assists: st.assists,
+      };
+    });
+  }
+
+  broadcastRoomState() {
+    const roster = {
+      att1: this.slots.att1 ? 'human' : 'bot',
+      att2: this.slots.att2 ? 'human' : 'bot',
+      gk: this.slots.gk ? 'human' : 'bot',
+    };
+
+    for (const role of ROLES) {
+      const client = this.slots[role];
+      if (client && client.ws.readyState === 1) {
+        client.ws.send(
+          JSON.stringify({
+            type: 'room_state',
+            code: this.code,
+            yourRole: role,
+            yourPlayerId: client.playerId,
+            roster,
+            matchState: this.matchState,
+          })
+        );
+      }
+    }
+  }
+
+  broadcastSnapshot() {
+    const events = this._pendingEvents;
+    this._pendingEvents = [];
+
+    const payload = JSON.stringify({
+      type: 'snapshot',
+      t: Date.now(),
+      matchState: this.matchState,
+      difficulty: this.difficulty,
+      drill: this.drill,
+      requiredPasses: this._getRequiredPasses(),
+      countdownTimer: this.countdownTimer,
+      roundTimeLeft: this.roundTimeLeft,
+      goals: this.goals,
+      saves: this.saves,
+      totalPasses: this.totalPasses,
+      bestPassChain: this.bestPassChain,
+      freezeBanner: this.freezeBanner,
+      stats: this.getStatsSnapshot(),
+      entities: this.entities,
+      ball: this.ball,
+      events,
+    });
+
+    for (const role of ROLES) {
+      const client = this.slots[role];
+      if (client && client.ws.readyState === 1) {
+        client.ws.send(payload);
+      }
+    }
+  }
+
+  broadcastChat(role, message) {
+    const payload = JSON.stringify({
+      type: 'quick_chat',
+      role,
+      message,
+    });
+    for (const r of ROLES) {
+      const client = this.slots[r];
+      if (client && client.ws.readyState === 1) {
+        client.ws.send(payload);
+      }
+    }
+  }
+
+  dispose() {
+    clearInterval(this._interval);
+  }
+}

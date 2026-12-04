@@ -1,0 +1,689 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { createArena } from './arena.js';
+import { soundFX } from './audio.js';
+import { Ball } from './ball.js';
+import { ThirdPersonCamera } from './camera.js';
+import { GoalCelebration } from './celebration.js';
+import { BALL, BALL_VFX, CAMERA, CELEBRATION, COLORS, FEEL, GOAL_ZONE, JUICE, KEEPER, MATCH, PASS_CHAIN, PLAYER, VISUALS } from './config.js';
+import { InputManager } from './input.js';
+import { Goalkeeper } from './keeper.js';
+import { NetworkClient } from './net.js';
+import { Player } from './player.js';
+import { createImpactPass } from './postfx.js';
+import { TutorialManager } from './tutorial.js';
+import { createUI } from './ui.js';
+import { VfxManager } from './vfx.js';
+
+const app = document.getElementById('app');
+
+// Renderer
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+app.appendChild(renderer.domElement);
+
+// Scene & Cameras
+const scene = new THREE.Scene();
+const getAspect = () => Math.max(0.1, window.innerWidth / window.innerHeight);
+const cam = new THREE.PerspectiveCamera(CAMERA.fov, getAspect(), 0.1, 180);
+const replayCam = new THREE.PerspectiveCamera(58, getAspect(), 0.1, 180);
+
+// Post-processing (soft bloom)
+const composer = new EffectComposer(renderer);
+const renderPass = new RenderPass(scene, cam);
+const bloomPass = new UnrealBloomPass(
+  new THREE.Vector2(window.innerWidth, window.innerHeight),
+  VISUALS.bloomStrength,
+  VISUALS.bloomRadius,
+  VISUALS.bloomThreshold
+);
+const outputPass = new OutputPass();
+const impactPass = createImpactPass();
+composer.addPass(renderPass);
+composer.addPass(bloomPass);
+composer.addPass(impactPass);
+composer.addPass(outputPass);
+
+// World, UI, Input & Network
+const { arenaGroup, themeManager, goalNetMat, goalFrameMat } = createArena(scene);
+const celebration = new GoalCelebration(scene, goalNetMat);
+const vfx = new VfxManager(scene);
+const raycastTargets = [arenaGroup];
+const ui = createUI(app);
+const tutorial = new TutorialManager();
+const inputManager = new InputManager();
+const net = new NetworkClient();
+const camCtrl = new ThirdPersonCamera(cam, renderer.domElement, { usePointerLock: true });
+
+// Thin glowing line connecting the two attackers
+const linkPositions = new Float32Array(6);
+const linkGeo = new THREE.BufferGeometry();
+linkGeo.setAttribute('position', new THREE.BufferAttribute(linkPositions, 3));
+const linkMat = new THREE.LineBasicMaterial({
+  color: COLORS.accentCyan,
+  transparent: true,
+  opacity: 0.35,
+});
+const attackerLinkLine = new THREE.Line(linkGeo, linkMat);
+attackerLinkLine.frustumCulled = false;
+scene.add(attackerLinkLine);
+let linkPulseTimer = 0;
+
+// Entities
+const entities = {
+  att1: new Player(scene, { color: COLORS.p1Body, spawn: PLAYER.p1Spawn, label: 'Attacker 1' }),
+  att2: new Player(scene, { color: COLORS.p2Body, spawn: PLAYER.p2Spawn, label: 'Attacker 2' }),
+  gk: new Goalkeeper(scene),
+};
+const ball = new Ball(scene, null, null);
+
+let lowGraphics = false;
+let reduceMotion = false;
+let chromaticAmount = 0;
+let footstepDustTimer = 0;
+let serverMatchState = 'LOBBY';
+let prevMatchState = 'LOBBY';
+let lastCountdownInt = -1;
+let hitStopTimer = 0;
+let inputSeq = 0;
+
+// Goal replay buffer
+const MAX_REPLAY_FRAMES = 130;
+let replayFrames = [];
+let replayIndex = 0;
+let replayAccum = 0;
+let inLocalReplay = false;
+
+function lerpAngle(a, b, t) {
+  let diff = b - a;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * t;
+}
+
+function recordReplayFrame() {
+  replayFrames.push({
+    ballPos: ball.position.clone(),
+    ballQuat: ball.mesh.quaternion.clone(),
+    att1Pos: entities.att1.position.clone(),
+    att1RotY: entities.att1.mesh.rotation.y,
+    att2Pos: entities.att2.position.clone(),
+    att2RotY: entities.att2.mesh.rotation.y,
+    gkPos: entities.gk.position.clone(),
+    gkRotY: entities.gk.mesh.rotation.y,
+  });
+  if (replayFrames.length > MAX_REPLAY_FRAMES) {
+    replayFrames.shift();
+  }
+}
+
+function applyReplayFrame(frame) {
+  ball.position.copy(frame.ballPos);
+  ball.mesh.quaternion.copy(frame.ballQuat);
+  entities.att1.position.copy(frame.att1Pos);
+  entities.att1.mesh.rotation.y = frame.att1RotY;
+  entities.att2.position.copy(frame.att2Pos);
+  entities.att2.mesh.rotation.y = frame.att2RotY;
+  entities.gk.position.copy(frame.gkPos);
+  entities.gk.mesh.rotation.y = frame.gkRotY;
+}
+
+// Network callbacks
+net.onError = (msg) => ui.setError(msg);
+
+net.onRoomState = (msg) => {
+  ui.setRoomState(msg);
+  const myEnt = entities[msg.yourRole];
+  if (myEnt) {
+    camCtrl.snapToBall(myEnt.position, ball.position);
+  }
+};
+
+net.onQuickChat = (role, message) => {
+  const label = role === 'gk' ? 'GK' : role === 'att1' ? 'ATT1' : 'ATT2';
+  ui.addQuickChat(label, message);
+  soundFX.playChat();
+};
+
+let lastSnapshotEvents = [];
+
+net.onEvent = (ev) => {
+  lastSnapshotEvents.push(ev);
+  if (ev.type === 'kick') {
+    const power = ev.power || 0.5;
+    soundFX.playKick(power, ev.kickType || 'driven', ev.pos || null);
+    ball.triggerKickFlash(power);
+    camCtrl.triggerReleaseSnap();
+    if (ev.pos && power >= 0.3) {
+      vfx.spawnSparks(ev.pos, Math.round(6 + power * JUICE.sparkCount));
+      vfx.spawnRing(ev.pos, { color: 0xfff0a8, maxScale: 1.8 + power * 2.2, duration: JUICE.shockwaveDuration });
+    }
+    if (power >= FEEL.hitStopPowerThreshold) {
+      hitStopTimer = FEEL.hitStopDuration;
+      camCtrl.addShake(FEEL.shotShakeIntensity * power, 0.22);
+      if (!reduceMotion) chromaticAmount = Math.max(chromaticAmount, JUICE.chromaticMax * power);
+    }
+  } else if (ev.type === 'turf') {
+    soundFX.playTurf(ev.speed || 4, ev.pos || null);
+    ball.triggerSquash(0.18);
+    if (ev.pos) vfx.spawnDust(ev.pos, 5);
+  } else if (ev.type === 'glass') {
+    soundFX.playGlass(ev.pos || null);
+    ball.triggerSquash(0.24);
+    if (ev.pos) vfx.spawnGlassRipple(ev.pos);
+  } else if (ev.type === 'post') {
+    soundFX.playPost(ev.pos || null);
+    ball.triggerSquash(0.32);
+    if (ev.pos) vfx.spawnSparks(ev.pos, 18);
+    ui.triggerImpactFlash('post');
+    camCtrl.addShake(FEEL.postShakeIntensity, 0.25, ev.pos ? { x: ev.pos.x - cam.position.x, z: ev.pos.z - cam.position.z } : null);
+    if (!reduceMotion) chromaticAmount = JUICE.chromaticMax;
+  } else if (ev.type === 'near_miss') {
+    soundFX.groanCrowd();
+  } else if (ev.type === 'pass_complete') {
+    soundFX.playPass(ev.count || 1);
+    linkPulseTimer = 0.45;
+    if (ev.receiverRole && entities[ev.receiverRole]?.triggerPassPopup) {
+      entities[ev.receiverRole].triggerPassPopup();
+      vfx.spawnRing(entities[ev.receiverRole].position, { color: 0x39ff88, maxScale: 3.6, duration: 0.42 });
+    }
+  } else if (ev.type === 'no_goal') {
+    soundFX.playNoGoal();
+    ui.showNoGoalBanner();
+    ui.triggerImpactFlash('nogoal');
+    camCtrl.addShake(0.22, 0.25);
+  } else if (ev.type === 'save') {
+    soundFX.playSave(Boolean(ev.isCatch), ev.pos || null);
+    ball.triggerSquash(0.28);
+    ui.triggerImpactFlash('save');
+    camCtrl.addShake(FEEL.shotShakeIntensity * 1.2, 0.22, ev.pos ? { x: ev.pos.x - cam.position.x, z: ev.pos.z - cam.position.z } : null);
+    if (!reduceMotion) chromaticAmount = Math.max(chromaticAmount, JUICE.chromaticMax * 0.85);
+    ui.showSaveBanner(`SAVE! ${ev.shooterId || 'Attacker'} is now the keeper`);
+  } else if (ev.type === 'goal') {
+    soundFX.playGoal(ev.pos || null);
+    const msg = ev.assistId
+      ? `Goal! ${ev.assistId} to ${ev.scorerId || 'Teammate'}${ev.isCombo ? ' (COMBO! +1)' : ''}`
+      : `Goal! ${ev.scorerId || 'Team'}`;
+    ui.showGoalBanner(msg);
+    camCtrl.addShake(FEEL.goalShakeIntensity, 0.45);
+    if (!reduceMotion) chromaticAmount = JUICE.chromaticMax;
+    celebration.trigger(!lowGraphics);
+    inLocalReplay = true;
+    replayIndex = 0;
+    replayAccum = 0;
+    ui.setReplayVisible(true);
+  }
+};
+
+const initialFeelPrefs = ui.getFeelPrefs();
+reduceMotion = initialFeelPrefs.reduceMotion;
+camCtrl.setShakeEnabled(initialFeelPrefs.screenShake && !reduceMotion);
+
+// UI handlers
+ui.setHandlers({
+  onPlaySolo: ({ difficulty, drill }) => {
+    const preferredRole = drill === 'keeper' ? 'gk' : 'att1';
+    tutorial.stop(false);
+    ui.updateTutorial(null);
+    camCtrl.requestLock();
+    net.startSolo({ difficulty, drill, preferredRole });
+    ui.hideOverlay();
+  },
+  onDifficultyChange: (diff) => {
+    if (net.isSolo) net.setDifficulty(diff);
+  },
+  onStartTutorial: () => {
+    tutorial.start();
+    ui.updateTutorial(tutorial.getCurrentStep());
+    camCtrl.requestLock();
+    net.startSolo({ difficulty: 'rookie', drill: null, preferredRole: 'att1' });
+    ui.hideOverlay();
+  },
+  onSkipTutorial: () => {
+    tutorial.stop(true);
+    ui.updateTutorial(null);
+  },
+  onCreateRoom: async () => {
+    try {
+      await net.createRoom();
+    } catch (err) {
+      ui.setError(err.message);
+    }
+  },
+  onJoinRoom: async (code) => {
+    try {
+      await net.joinRoom(code);
+    } catch (err) {
+      ui.setError(err.message);
+    }
+  },
+  onSwapRole: (targetRole) => {
+    net.swapRole(targetRole);
+  },
+  onStartMatch: () => {
+    camCtrl.requestLock();
+    if (serverMatchState === 'LOBBY' || serverMatchState === 'ROUND_END') {
+      net.startMatch();
+    }
+    ui.hideOverlay();
+  },
+  onThemeChange: (themeName) => {
+    themeManager.applyTheme(themeName);
+    soundFX.setMusicTheme(themeName);
+  },
+  onLowGraphicsChange: (enabled) => {
+    lowGraphics = enabled;
+    themeManager.setFogEnabled(!enabled);
+    vfx.setEnabled(!enabled);
+  },
+  onShakeChange: (enabled) => {
+    camCtrl.setShakeEnabled(enabled && !reduceMotion);
+  },
+  onReduceMotionChange: (enabled) => {
+    reduceMotion = enabled;
+    camCtrl.setShakeEnabled(ui.getFeelPrefs().screenShake && !enabled);
+    if (enabled) chromaticAmount = 0;
+  },
+});
+
+camCtrl.onLockChange = (locked) => {
+  ui.setPointerLocked(locked);
+  if (!locked && (serverMatchState === 'PLAYING' || serverMatchState === 'COUNTDOWN')) {
+    ui.showResumePrompt();
+  }
+};
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Backspace' && tutorial.active) {
+    tutorial.stop(true);
+    ui.updateTutorial(null);
+  }
+});
+
+window.addEventListener('resize', () => {
+  const aspect = getAspect();
+  cam.aspect = aspect;
+  cam.updateProjectionMatrix();
+  replayCam.aspect = aspect;
+  replayCam.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
+});
+
+const clock = new THREE.Clock();
+const _rollAxis = new THREE.Vector3();
+const _camRight = new THREE.Vector3();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+
+  const p1Input = inputManager.getP1Input();
+  const snap = net.latestSnapshot;
+
+  if (p1Input.quickChatMessage && net.roomCode) {
+    net.sendQuickChat(p1Input.quickChatMessage);
+  }
+  if (p1Input.roleSwapTriggered && net.roomCode) {
+    net.swapRole();
+  }
+  if (p1Input.debugKickTriggered && net.roomCode) {
+    net.sendDebugKick();
+  }
+
+  const myRole = net.yourRole || 'att1';
+  const myEnt = entities[myRole];
+
+  if (p1Input.snapTriggered && myEnt) {
+    camCtrl.snapToBall(myEnt.position, ball.position);
+  }
+
+  if (snap) {
+    serverMatchState = snap.matchState;
+    ui.setScore(snap.goals, snap.saves);
+    ui.setTimer(snap.roundTimeLeft);
+    if (snap.stats) {
+      ui.updateStatsHud(snap.stats, net.yourPlayerId);
+    }
+    ui.updateDebug(
+      snap.ball?.shot,
+      `Zone: (${GOAL_ZONE.centerX}, ${GOAL_ZONE.centerZ}) R=${GOAL_ZONE.radius}m`
+    );
+
+    const passCount = snap.ball?.passChain?.count || 0;
+    const reqPasses = snap.requiredPasses ?? PASS_CHAIN.requiredPasses;
+    const goalUnlocked = passCount >= reqPasses;
+    ui.updatePassChain(passCount, reqPasses);
+    goalFrameMat.emissive.setHex(goalUnlocked ? 0x22ff88 : 0x882233);
+    goalFrameMat.emissiveIntensity = goalUnlocked ? 1.35 : 0.45;
+
+    if (serverMatchState === 'COUNTDOWN') {
+      inLocalReplay = false;
+      celebration.stop();
+      ui.setReplayVisible(false);
+      replayFrames = [];
+      const ceilVal = Math.ceil(snap.countdownTimer);
+      if (ceilVal !== lastCountdownInt && ceilVal >= 0) {
+        lastCountdownInt = ceilVal;
+        if (ceilVal > 0) {
+          ui.showCountdown(String(ceilVal));
+          soundFX.playCountdown(false);
+        } else {
+          ui.showCountdown('PLAY!');
+          soundFX.playCountdown(true);
+        }
+      }
+      if (prevMatchState !== 'COUNTDOWN') {
+        ui.hideOverlay();
+      }
+    } else {
+      lastCountdownInt = -1;
+      ui.showCountdown(null);
+    }
+
+    if (serverMatchState !== 'GOAL_FREEZE' && inLocalReplay) {
+      inLocalReplay = false;
+      celebration.stop();
+      ui.setReplayVisible(false);
+    }
+
+    if (serverMatchState === 'RESET' && prevMatchState !== 'RESET' && myEnt) {
+      camCtrl.snapToBall(myEnt.position, ball.position);
+    }
+
+    if (serverMatchState === 'ROUND_END' && prevMatchState !== 'ROUND_END') {
+      if (document.pointerLockElement) document.exitPointerLock();
+      ui.showRoundEnd(
+        snap.goals,
+        snap.saves,
+        snap.stats || [],
+        snap.totalPasses || 0,
+        snap.bestPassChain || 0
+      );
+    }
+
+    prevMatchState = serverMatchState;
+  }
+
+  // Trigger local character kick / bicycle animations on shoot
+  if (myEnt && serverMatchState === 'PLAYING') {
+    if (p1Input.kickReleaseRatio !== null) {
+      const distToBall = Math.hypot(ball.position.x - myEnt.position.x, ball.position.z - myEnt.position.z);
+      if (distToBall <= BALL.kickRange && ball.position.y >= BALL_VFX.bicycleMinHeight && myRole !== 'gk') {
+        myEnt.character.triggerAction('BICYCLE', 0.52);
+      } else {
+        myEnt.character.triggerAction('KICK', 0.34);
+      }
+    } else if (p1Input.shortPassTriggered) {
+      myEnt.character.triggerAction('PASS', 0.28);
+    }
+  }
+
+  // Send inputs to authoritative server
+  if (net.roomCode && (serverMatchState === 'PLAYING' || serverMatchState === 'COUNTDOWN')) {
+    const needsAim =
+      p1Input.kickReleaseRatio !== null ||
+      p1Input.shortPassTriggered ||
+      p1Input.grabThrowTriggered;
+
+    let aimDir = null;
+    if (needsAim) {
+      const dir = ball.getCrosshairAimDirection(camCtrl, raycastTargets);
+      aimDir = { x: dir.x, y: dir.y, z: dir.z };
+    }
+
+    inputSeq += 1;
+    net.sendInput({
+      seq: inputSeq,
+      yaw: camCtrl.yaw,
+      moveX: p1Input.moveX,
+      moveZ: p1Input.moveZ,
+      sprint: p1Input.sprint,
+      burstTriggered: p1Input.burstTriggered,
+      dribbleStance: p1Input.dribbleStance,
+      dribbleMoveTriggered: p1Input.dribbleMoveTriggered,
+      kickReleaseRatio: p1Input.kickReleaseRatio,
+      lobModifier: p1Input.lobModifier,
+      shortPassTriggered: p1Input.shortPassTriggered,
+      callTriggered: p1Input.callTriggered,
+      slideTriggered: p1Input.slideTriggered,
+      grabThrowTriggered: p1Input.grabThrowTriggered,
+      aimDir,
+    });
+  }
+
+  // Brief client-side slow-motion when an on-target shot nears the goal
+  const nearGoalShot =
+    !reduceMotion &&
+    serverMatchState === 'PLAYING' &&
+    snap?.ball?.shot?.active &&
+    snap.ball.shot.onTarget &&
+    ball.position.z < JUICE.nearGoalSlowMoZ;
+  const visDt = nearGoalShot ? dt * JUICE.nearGoalSlowMoScale : dt;
+
+  celebration.update(visDt);
+  vfx.update(visDt);
+
+  if (inLocalReplay && serverMatchState === 'GOAL_FREEZE') {
+    if (replayFrames.length > 0) {
+      replayAccum += dt * 60 * MATCH.replaySlowMo;
+      while (replayAccum >= 1 && replayIndex < replayFrames.length) {
+        replayAccum -= 1;
+        applyReplayFrame(replayFrames[replayIndex]);
+        ball.updateTrail();
+        replayIndex += 1;
+      }
+    }
+    // Quick camera push-in toward the goal during replay
+    const pushProgress = Math.min(1, celebration.elapsed / 1.4);
+    const camZ = THREE.MathUtils.lerp(-3.5, -3.5 - CELEBRATION.replayPushInDist, pushProgress);
+    replayCam.position.set(
+      THREE.MathUtils.clamp(ball.position.x + 6.5, -10, 10),
+      3.6 - pushProgress * 0.9,
+      camZ
+    );
+    replayCam.lookAt(ball.position);
+  } else {
+    if (hitStopTimer > 0) {
+      hitStopTimer = Math.max(0, hitStopTimer - dt);
+    } else if (snap) {
+      if (serverMatchState === 'PLAYING' && myEnt) {
+        if (myRole === 'gk') {
+          entities.gk.updateHuman(p1Input, camCtrl, ball, raycastTargets, dt);
+        } else {
+          myEnt.update(p1Input, camCtrl, dt);
+        }
+
+        const auth = snap.entities[myRole];
+        if (auth) {
+          const err = Math.hypot(auth.x - myEnt.position.x, auth.z - myEnt.position.z);
+          if (err > 2.0) {
+            myEnt.position.set(auth.x, auth.y, auth.z);
+          } else if (err > 0.12) {
+            myEnt.position.x = THREE.MathUtils.lerp(myEnt.position.x, auth.x, Math.min(1, 10 * dt));
+            myEnt.position.y = THREE.MathUtils.lerp(myEnt.position.y, auth.y, Math.min(1, 12 * dt));
+            myEnt.position.z = THREE.MathUtils.lerp(myEnt.position.z, auth.z, Math.min(1, 10 * dt));
+          }
+        }
+      } else if (myEnt && snap.entities[myRole]) {
+        const auth = snap.entities[myRole];
+        myEnt.position.set(auth.x, auth.y, auth.z);
+        myEnt.mesh.rotation.y = auth.rotY;
+      }
+
+      const pair = net.getInterpolatedPair(55);
+      if (pair) {
+        const { a, b, alpha } = pair;
+        for (const role of ['att1', 'att2', 'gk']) {
+          const ent = entities[role];
+          const sa = a.entities[role];
+          const sb = b.entities[role];
+          if (!sa || !sb) continue;
+
+          if (role !== myRole) {
+            ent.position.set(
+              THREE.MathUtils.lerp(sa.x, sb.x, alpha),
+              THREE.MathUtils.lerp(sa.y, sb.y, alpha),
+              THREE.MathUtils.lerp(sa.z, sb.z, alpha)
+            );
+            ent.mesh.rotation.y = lerpAngle(sa.rotY, sb.rotY, alpha);
+          }
+
+          const speed = Math.hypot(sb.vx || 0, sb.vz || 0);
+          ent.character.updateAnimation(
+            speed,
+            {
+              isSprinting: speed > 9.5 || (sb.burstTimer || 0) > 0,
+              isDribbling: Boolean(sb.dribbleStance),
+              isSliding: (sb.slideTimer || 0) > 0,
+              isDiving: (sb.diveTimer || 0) > 0,
+              chargeRatio: role === myRole && p1Input.kickCharging ? p1Input.kickChargeRatio : 0,
+              particlesEnabled: !lowGraphics,
+            },
+            visDt
+          );
+
+          if (ent.callSprite) {
+            ent.callSprite.visible = sb.callTimer > 0;
+          }
+        }
+
+        const ba = a.ball;
+        const bb = b.ball;
+        ball.position.set(
+          THREE.MathUtils.lerp(ba.x, bb.x, alpha),
+          THREE.MathUtils.lerp(ba.y, bb.y, alpha),
+          THREE.MathUtils.lerp(ba.z, bb.z, alpha)
+        );
+        const speedXZ = Math.hypot(bb.vx, bb.vz);
+        if (speedXZ > 0.05) {
+          _rollAxis.set(bb.vz, 0, -bb.vx).normalize();
+          ball.mesh.rotateOnWorldAxis(_rollAxis, (speedXZ * dt) / BALL.radius);
+        }
+        ball.updateTrail();
+      }
+
+      if (serverMatchState === 'PLAYING') {
+        recordReplayFrame();
+      }
+    }
+  }
+
+  // Camera follow, sprint FOV, charge pullback, footstep dust, & edge speed lines
+  if (myEnt) {
+    const chargeVal =
+      !reduceMotion && p1Input.kickCharging && (myRole !== 'gk' || snap?.entities?.gk?.holdingBall)
+        ? p1Input.kickChargeRatio
+        : 0;
+    camCtrl.update(myEnt.position, visDt, chargeVal);
+
+    const isMoving = Math.abs(p1Input.moveX) > 0.1 || Math.abs(p1Input.moveZ) > 0.1;
+    const isBursting = (snap?.entities?.[myRole]?.burstTimer || 0) > 0;
+    const isSprinting = serverMatchState === 'PLAYING' && (p1Input.sprint || isBursting) && isMoving;
+
+    camCtrl.updateFov(isSprinting, visDt, chargeVal, isBursting, reduceMotion);
+    ui.setSpeedLines(isSprinting && !reduceMotion && !lowGraphics);
+
+    if (isSprinting && !lowGraphics) {
+      footstepDustTimer -= dt;
+      if (footstepDustTimer <= 0) {
+        vfx.spawnDust(myEnt.position, 2);
+        footstepDustTimer = 0.09;
+      }
+    }
+  }
+
+  // Chromatic aberration decay
+  if (chromaticAmount > 0.0001) {
+    chromaticAmount = Math.max(0, chromaticAmount - JUICE.chromaticDecay * 0.002 * dt);
+  }
+  impactPass.uniforms.uChromatic.value = reduceMotion ? 0 : chromaticAmount;
+
+  // Update spatial audio listener & adaptive crowd/music state (zero allocations)
+  camCtrl.getRightXZ(_camRight);
+  soundFX.setListener(cam.position, _camRight);
+  const goalProximity = THREE.MathUtils.clamp((-ball.position.z - 2) / 15, 0, 1);
+  const chargeTension = p1Input.kickCharging ? p1Input.kickChargeRatio : 0;
+  soundFX.updateState({
+    tension: Math.max(goalProximity, chargeTension),
+    goals: snap?.goals || 0,
+    goalsToWin: MATCH.goalsToWin,
+    timeLeft: snap?.roundTimeLeft ?? MATCH.roundDurationSeconds,
+    isPlaying: serverMatchState === 'PLAYING',
+  });
+
+  const ballSpeed = snap ? Math.hypot(snap.ball.vx, snap.ball.vy, snap.ball.vz) : 0;
+  ball.updateVFX(cam.position, ballSpeed, dt);
+
+  for (const role of ['att1', 'att2', 'gk']) {
+    entities[role].updateNameTag(cam.position, role !== myRole);
+    if (entities[role].updatePopups) {
+      entities[role].updatePopups(dt);
+    }
+  }
+
+  // Update glowing line between the two attackers
+  linkPositions[0] = entities.att1.position.x;
+  linkPositions[1] = entities.att1.position.y + 0.25;
+  linkPositions[2] = entities.att1.position.z;
+  linkPositions[3] = entities.att2.position.x;
+  linkPositions[4] = entities.att2.position.y + 0.25;
+  linkPositions[5] = entities.att2.position.z;
+  attackerLinkLine.geometry.attributes.position.needsUpdate = true;
+
+  if (linkPulseTimer > 0) {
+    linkPulseTimer = Math.max(0, linkPulseTimer - dt);
+    linkMat.color.setHex(0x39ff88);
+    linkMat.opacity = 0.95;
+  } else {
+    linkMat.color.setHex(COLORS.accentCyan);
+    linkMat.opacity = 0.32;
+  }
+
+  if (snap && snap.entities[myRole]) {
+    const auth = snap.entities[myRole];
+    const barRatio =
+      myRole === 'gk'
+        ? 1 - auth.diveCooldown / KEEPER.diveCooldown
+        : auth.stamina / PLAYER.maxStamina;
+    ui.updateStamina(barRatio);
+  }
+
+  ui.updatePower(
+    p1Input.kickCharging && (myRole !== 'gk' || (snap?.entities?.gk?.holdingBall ?? false)),
+    p1Input.kickChargeRatio,
+    myRole !== 'gk' && p1Input.lobModifier
+  );
+
+  if (tutorial.active && serverMatchState === 'PLAYING') {
+    tutorial.update(p1Input, myRole, lastSnapshotEvents, dt);
+    ui.updateTutorial(tutorial.getCurrentStep());
+  }
+  lastSnapshotEvents = [];
+
+  // Render (with soft bloom unless low graphics is enabled)
+  const activeCam = inLocalReplay && serverMatchState === 'GOAL_FREEZE' ? replayCam : cam;
+  renderPass.camera = activeCam;
+  if (lowGraphics) {
+    renderer.render(scene, activeCam);
+  } else {
+    composer.render();
+  }
+}
+
+if (tutorial.shouldAutoStart()) {
+  tutorial.start();
+  ui.updateTutorial(tutorial.getCurrentStep());
+  net.startSolo({ difficulty: 'rookie', drill: null, preferredRole: 'att1' });
+  ui.hideOverlay();
+}
+
+animate();

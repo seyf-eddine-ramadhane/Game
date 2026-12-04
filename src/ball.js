@@ -1,0 +1,585 @@
+import * as THREE from 'three';
+import { ARENA, BALL, BALL_VFX, COLORS, FEEL, GOAL, JUICE, PLAYER } from './config.js';
+
+function createBallTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#f2f7fa';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Asymmetric high-contrast hex/panel blocks so spin is unmistakable
+  ctx.fillStyle = '#11182c';
+  for (let i = 0; i < 6; i++) {
+    const x = i * 86;
+    const y = i % 2 === 0 ? 28 : 136;
+    ctx.fillRect(x + 14, y, 48, 56);
+  }
+
+  ctx.strokeStyle = '#2ef2d0';
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.moveTo(0, canvas.height * 0.5);
+  ctx.lineTo(canvas.width, canvas.height * 0.5);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#ff7b3d';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(0, canvas.height * 0.22);
+  ctx.lineTo(canvas.width, canvas.height * 0.22);
+  ctx.stroke();
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+export class Ball {
+  constructor(scene, onGoal, onPostHit = null) {
+    this.onGoal = onGoal;
+    this.onPostHit = onPostHit;
+    this.scored = false;
+    this.afterTouchTimer = 0;
+    this.afterTouchOwner = null; // { cameraController, moveX }
+    this.heldBy = null;
+
+    const geo = new THREE.SphereGeometry(BALL.radius, 28, 20);
+    const mat = new THREE.MeshStandardMaterial({
+      map: createBallTexture(),
+      roughness: 0.35,
+      metalness: 0.1,
+    });
+
+    this.mesh = new THREE.Mesh(geo, mat);
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
+
+    this.position = this.mesh.position;
+    this.velocity = new THREE.Vector3();
+
+    this._rollAxis = new THREE.Vector3();
+    this._curveRight = new THREE.Vector3();
+    this._facing = new THREE.Vector3();
+    this._targetHold = new THREE.Vector3();
+    this._raycaster = new THREE.Raycaster();
+    this._ndcCenter = new THREE.Vector2(0, 0);
+    this._aimPoint = new THREE.Vector3();
+    this._aimDir = new THREE.Vector3();
+    this._segA = new THREE.Vector3();
+    this._segB = new THREE.Vector3();
+    this._segAB = new THREE.Vector3();
+    this._segAP = new THREE.Vector3();
+    this._closest = new THREE.Vector3();
+
+    this.reset();
+    scene.add(this.mesh);
+
+    // Ball white streak trail
+    this._trailCount = BALL_VFX.streakLength || FEEL.trailLength;
+    this._trailPositions = new Float32Array(this._trailCount * 3);
+    const trailGeo = new THREE.BufferGeometry();
+    trailGeo.setAttribute('position', new THREE.BufferAttribute(this._trailPositions, 3));
+    this.trailMat = new THREE.LineBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+    });
+    this.trailLine = new THREE.Line(trailGeo, this.trailMat);
+    this.trailLine.frustumCulled = false;
+    scene.add(this.trailLine);
+
+    // Green diamond/bracket marker visible even when ball is far away
+    const markerGeo = new THREE.RingGeometry(0.38, 0.48, 4);
+    const markerMat = new THREE.MeshBasicMaterial({
+      color: BALL_VFX.markerColor,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+    });
+    this.marker = new THREE.Mesh(markerGeo, markerMat);
+    this.marker.renderOrder = 10;
+    scene.add(this.marker);
+
+    // Powerful kick glow flash
+    this.flashMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.flashMesh = new THREE.Mesh(new THREE.SphereGeometry(0.55, 16, 12), this.flashMat);
+    this.flashTimer = 0;
+    scene.add(this.flashMesh);
+
+    // Charged-shot glowing aura around ball
+    this.auraMat = new THREE.MeshBasicMaterial({
+      color: 0x39ff88,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.auraMesh = new THREE.Mesh(new THREE.SphereGeometry(BALL.radius * 1.65, 16, 12), this.auraMat);
+    scene.add(this.auraMesh);
+
+    this._squash = 0;
+    this._trailColorLow = new THREE.Color(0x7ce8ff);
+    this._trailColorMid = new THREE.Color(0xffd166);
+    this._trailColorHigh = new THREE.Color(0xffffff);
+
+    this._resetTrail();
+  }
+
+  triggerSquash(amount = JUICE.ballSquashAmount) {
+    this._squash = Math.max(this._squash, amount);
+  }
+
+  triggerKickFlash(power = 0.7) {
+    this.triggerSquash(JUICE.ballSquashAmount * (0.5 + power * 0.6));
+    if (power < 0.4) return;
+    this.flashTimer = BALL_VFX.flashDuration;
+    this.flashMesh.position.copy(this.position);
+    this.flashMesh.scale.setScalar(0.6);
+    this.flashMat.opacity = 0.85;
+  }
+
+  updateVFX(cameraPos, speed, dt) {
+    // Squash-and-stretch recovery
+    if (this._squash > 0.002) {
+      this._squash = THREE.MathUtils.lerp(this._squash, 0, Math.min(1, JUICE.ballSquashRecover * dt));
+      const sy = 1 - this._squash;
+      const sxz = 1 + this._squash * 0.55;
+      this.mesh.scale.set(sxz, sy, sxz);
+    } else {
+      this.mesh.scale.set(1, 1, 1);
+    }
+
+    // Update green diamond marker facing camera & scaling slightly with distance
+    this.marker.position.set(
+      this.position.x,
+      this.position.y + BALL_VFX.markerHeightOffset,
+      this.position.z
+    );
+    this.marker.lookAt(cameraPos);
+    this.marker.rotateZ(performance.now() * 0.002);
+    const dist = cameraPos.distanceTo(this.position);
+    const mScale = THREE.MathUtils.clamp(0.75 + dist * 0.03, 0.75, 1.9);
+    this.marker.scale.setScalar(mScale);
+
+    // Speed-colored motion trail
+    const speedRatio = THREE.MathUtils.clamp(
+      (speed - BALL_VFX.streakMinSpeed) / (BALL_VFX.streakMaxSpeed - BALL_VFX.streakMinSpeed),
+      0,
+      1
+    );
+    this.trailMat.opacity = speedRatio * 0.9;
+    if (speedRatio < 0.5) {
+      this.trailMat.color.lerpColors(this._trailColorLow, this._trailColorMid, speedRatio * 2);
+    } else {
+      this.trailMat.color.lerpColors(this._trailColorMid, this._trailColorHigh, (speedRatio - 0.5) * 2);
+    }
+
+    // Glowing aura on fast/charged shots
+    this.auraMesh.position.copy(this.position);
+    this.auraMat.opacity = speed > 13.5 ? THREE.MathUtils.clamp((speed - 13.5) / 14, 0, 0.45) : 0;
+
+    // Kick glow flash decay
+    if (this.flashTimer > 0) {
+      this.flashTimer = Math.max(0, this.flashTimer - dt);
+      const t = 1 - this.flashTimer / BALL_VFX.flashDuration;
+      this.flashMesh.scale.setScalar(0.7 + t * 2.2);
+      this.flashMat.opacity = (1 - t) * 0.8;
+    } else {
+      this.flashMat.opacity = 0;
+    }
+  }
+
+  _resetTrail() {
+    if (!this._trailPositions) return;
+    for (let i = 0; i < this._trailCount; i++) {
+      this._trailPositions[i * 3] = this.position.x;
+      this._trailPositions[i * 3 + 1] = this.position.y;
+      this._trailPositions[i * 3 + 2] = this.position.z;
+    }
+    if (this.trailLine) {
+      this.trailLine.geometry.attributes.position.needsUpdate = true;
+    }
+  }
+
+  updateTrail() {
+    for (let i = this._trailCount - 1; i > 0; i--) {
+      this._trailPositions[i * 3] = this._trailPositions[(i - 1) * 3];
+      this._trailPositions[i * 3 + 1] = this._trailPositions[(i - 1) * 3 + 1];
+      this._trailPositions[i * 3 + 2] = this._trailPositions[(i - 1) * 3 + 2];
+    }
+    this._trailPositions[0] = this.position.x;
+    this._trailPositions[1] = this.position.y;
+    this._trailPositions[2] = this.position.z;
+    this.trailLine.geometry.attributes.position.needsUpdate = true;
+  }
+
+  reset() {
+    this.scored = false;
+    this.afterTouchTimer = 0;
+    this.afterTouchOwner = null;
+    this.heldBy = null;
+    this.position.set(
+      BALL.spawnPosition.x,
+      BALL.spawnPosition.y,
+      BALL.spawnPosition.z
+    );
+    this.velocity.set(0, 0, 0);
+    this.mesh.quaternion.identity();
+    this._resetTrail();
+  }
+
+  getCrosshairAimDirection(cameraController, raycastTargets) {
+    this._raycaster.setFromCamera(this._ndcCenter, cameraController.camera);
+    const hits = raycastTargets
+      ? this._raycaster.intersectObjects(raycastTargets, true)
+      : [];
+
+    if (hits.length > 0) {
+      this._aimPoint.copy(hits[0].point);
+    } else {
+      this._aimPoint
+        .copy(this._raycaster.ray.origin)
+        .addScaledVector(this._raycaster.ray.direction, BALL.raycastMaxDist);
+    }
+
+    this._aimDir.subVectors(this._aimPoint, this.position);
+    if (this._aimDir.lengthSq() < 0.001) {
+      return cameraController.getForwardXZ(this._aimDir);
+    }
+    return this._aimDir.normalize();
+  }
+
+  kick(aimDir, speed, lift, cameraController = null) {
+    const horizLen = Math.hypot(aimDir.x, aimDir.z);
+    const hx = horizLen > 0.0001 ? aimDir.x / horizLen : 0;
+    const hz = horizLen > 0.0001 ? aimDir.z / horizLen : -1;
+
+    this.velocity.x = hx * speed;
+    this.velocity.z = hz * speed;
+    this.velocity.y = Math.max(0, aimDir.y * speed * 0.45) + lift;
+    this.afterTouchTimer = BALL.afterTouchDuration;
+    this.afterTouchOwner = cameraController;
+  }
+
+  tryChargedKick(player, cameraController, raycastTargets, chargeRatio, isLob) {
+    const dx = this.position.x - player.position.x;
+    const dz = this.position.z - player.position.z;
+    const distXZ = Math.hypot(dx, dz);
+
+    if (distXZ > BALL.kickRange || this.position.y > 1.8) return false;
+
+    const aimDir = this.getCrosshairAimDirection(cameraController, raycastTargets);
+    const isQuickTap = chargeRatio < BALL.quickTapThreshold;
+
+    let speed;
+    let lift;
+    if (isLob) {
+      speed = THREE.MathUtils.lerp(BALL.minKickSpeed, BALL.maxKickSpeed, chargeRatio) * BALL.lobSpeedScale;
+      lift = THREE.MathUtils.lerp(BALL.lobMinLift, BALL.lobMaxLift, chargeRatio);
+    } else if (isQuickTap) {
+      speed = BALL.minKickSpeed;
+      lift = BALL.minKickLift;
+      aimDir.y = 0; // Crisp ground pass
+    } else {
+      speed = THREE.MathUtils.lerp(BALL.minKickSpeed, BALL.maxKickSpeed, chargeRatio);
+      lift = THREE.MathUtils.lerp(BALL.minKickLift, BALL.maxKickLift, chargeRatio);
+    }
+
+    this.kick(aimDir, speed, lift, cameraController);
+    return true;
+  }
+
+  tryShortPass(player, cameraController, raycastTargets) {
+    const dx = this.position.x - player.position.x;
+    const dz = this.position.z - player.position.z;
+    const distXZ = Math.hypot(dx, dz);
+
+    if (distXZ > BALL.kickRange || this.position.y > 1.8) return false;
+
+    const aimDir = this.getCrosshairAimDirection(cameraController, raycastTargets);
+    aimDir.y = 0;
+    this.kick(aimDir, BALL.shortPassSpeed, BALL.shortPassLift, cameraController);
+    return true;
+  }
+
+  tryDribbleMove(player, cameraController) {
+    if (player.dribbleMoveCooldown > 0) return false;
+    const dx = this.position.x - player.position.x;
+    const dz = this.position.z - player.position.z;
+    const distXZ = Math.hypot(dx, dz);
+
+    if (distXZ <= PLAYER.dribbleMoveRange && this.position.y <= 1.4) {
+      const dir = cameraController.getForwardXZ(this._facing);
+      this.velocity.x = player.velocity.x * 0.35 + dir.x * PLAYER.dribbleMoveSpeed;
+      this.velocity.z = player.velocity.z * 0.35 + dir.z * PLAYER.dribbleMoveSpeed;
+      this.velocity.y = Math.max(this.velocity.y, PLAYER.dribbleMoveLift);
+      this.afterTouchTimer = 0;
+      player.dribbleMoveCooldown = PLAYER.dribbleMoveCooldown;
+      return true;
+    }
+    return false;
+  }
+
+  debugKick(cameraController) {
+    const aimDir = cameraController.getForwardXZ(this._facing);
+    this.kick(aimDir, BALL.debugKickSpeed, BALL.debugKickLift, cameraController);
+  }
+
+  update(players, activeInputs, cameraControllers, dt) {
+    if (this.heldBy) return;
+
+    // After-touch curve: kicker's A/D (or left-stick X) bends flight relative to their camera
+    if (this.afterTouchTimer > 0 && this.afterTouchOwner) {
+      this.afterTouchTimer = Math.max(0, this.afterTouchTimer - dt);
+      if (this.position.y > BALL.radius + 0.02) {
+        const idx = cameraControllers.indexOf(this.afterTouchOwner);
+        const steer = idx >= 0 ? activeInputs[idx].moveX : 0;
+        if (Math.abs(steer) > 0.05) {
+          this.afterTouchOwner.getRightXZ(this._curveRight);
+          this.velocity.x += this._curveRight.x * steer * BALL.afterTouchAccel * dt;
+          this.velocity.z += this._curveRight.z * steer * BALL.afterTouchAccel * dt;
+        }
+      }
+    }
+
+    // Gravity
+    this.velocity.y -= BALL.gravity * dt;
+
+    // Integrate
+    this.position.addScaledVector(this.velocity, dt);
+
+    // Ground collision & rolling friction / air drag
+    if (this.position.y < BALL.radius) {
+      this.position.y = BALL.radius;
+      if (this.velocity.y < -1.2) {
+        this.velocity.y = -this.velocity.y * BALL.groundRestitution;
+      } else {
+        this.velocity.y = 0;
+        this.afterTouchTimer = 0;
+      }
+      const friction = Math.pow(BALL.groundFriction, dt * 60);
+      this.velocity.x *= friction;
+      this.velocity.z *= friction;
+    } else {
+      const drag = Math.pow(BALL.airDrag, dt * 60);
+      this.velocity.x *= drag;
+      this.velocity.z *= drag;
+    }
+
+    // Player interactions: dribble stance (tight control) vs plain body nudge
+    for (const player of players) {
+      if (player.dribbleStance) {
+        this._applyDribbleStance(player, dt);
+      }
+      this._resolvePlayerBodyCollision(player);
+    }
+
+    // Goal post & crossbar collisions
+    this._resolveGoalPostCollisions();
+
+    // Arena boards/walls & goal net containment
+    this._resolveArenaCollisions();
+
+    // Visual rolling rotation
+    const speedXZ = Math.hypot(this.velocity.x, this.velocity.z);
+    if (speedXZ > 0.05) {
+      this._rollAxis.set(this.velocity.z, 0, -this.velocity.x).normalize();
+      const angle = (speedXZ * dt) / BALL.radius;
+      this.mesh.rotateOnWorldAxis(this._rollAxis, angle);
+    }
+  }
+
+  _applyDribbleStance(player, dt) {
+    const dx = this.position.x - player.position.x;
+    const dz = this.position.z - player.position.z;
+    const dist = Math.hypot(dx, dz);
+
+    if (dist <= PLAYER.dribbleStanceRange && this.position.y <= 1.05) {
+      const facing = player.getFacingXZ(this._facing);
+      this._targetHold
+        .copy(player.position)
+        .addScaledVector(facing, PLAYER.dribbleStanceHoldDist);
+
+      const errX = this._targetHold.x - this.position.x;
+      const errZ = this._targetHold.z - this.position.z;
+
+      const pull = Math.min(1, PLAYER.dribbleStancePull * dt);
+      this.velocity.x = THREE.MathUtils.lerp(
+        this.velocity.x,
+        player.velocity.x + errX * 10.0,
+        pull
+      );
+      this.velocity.z = THREE.MathUtils.lerp(
+        this.velocity.z,
+        player.velocity.z + errZ * 10.0,
+        pull
+      );
+      this.afterTouchTimer = 0;
+    }
+  }
+
+  _resolvePlayerBodyCollision(player) {
+    const minDist = PLAYER.radius + BALL.radius;
+    const dx = this.position.x - player.position.x;
+    const dz = this.position.z - player.position.z;
+    const dist = Math.hypot(dx, dz);
+
+    const playerTop = PLAYER.bodyHeight + PLAYER.radius * 2;
+    if (dist < minDist && this.position.y < playerTop + BALL.radius) {
+      const nx = dist > 0.0001 ? dx / dist : 0;
+      const nz = dist > 0.0001 ? dz / dist : -1;
+
+      const overlap = minDist - dist;
+      this.position.x += nx * overlap;
+      this.position.z += nz * overlap;
+
+      // Without dribble stance/move, body collision only nudges the ball
+      const relVx = player.velocity.x - this.velocity.x;
+      const relVz = player.velocity.z - this.velocity.z;
+      const approach = relVx * nx + relVz * nz;
+      if (approach > 0) {
+        const nudge = player.dribbleStance ? 0.65 : BALL.bodyNudgeFactor;
+        this.velocity.x += nx * approach * nudge;
+        this.velocity.z += nz * approach * nudge;
+      }
+    }
+  }
+
+  _resolveGoalPostCollisions() {
+    const halfW = GOAL.width / 2;
+    const h = GOAL.height;
+    const z = GOAL.zLine;
+    const pr = GOAL.postRadius;
+
+    this._collideSegment(
+      this._segA.set(-halfW, 0, z),
+      this._segB.set(-halfW, h, z),
+      pr
+    );
+    this._collideSegment(
+      this._segA.set(halfW, 0, z),
+      this._segB.set(halfW, h, z),
+      pr
+    );
+    this._collideSegment(
+      this._segA.set(-halfW, h, z),
+      this._segB.set(halfW, h, z),
+      pr
+    );
+  }
+
+  _collideSegment(a, b, segRadius) {
+    this._segAB.subVectors(b, a);
+    this._segAP.subVectors(this.position, a);
+    const lenSq = this._segAB.lengthSq();
+    const t = lenSq > 0 ? THREE.MathUtils.clamp(this._segAP.dot(this._segAB) / lenSq, 0, 1) : 0;
+
+    this._closest.copy(a).addScaledVector(this._segAB, t);
+    const dx = this.position.x - this._closest.x;
+    const dy = this.position.y - this._closest.y;
+    const dz = this.position.z - this._closest.z;
+    const dist = Math.hypot(dx, dy, dz);
+    const minDist = BALL.radius + segRadius;
+
+    if (dist < minDist && dist > 0.0001) {
+      const nx = dx / dist;
+      const ny = dy / dist;
+      const nz = dz / dist;
+
+      const overlap = minDist - dist;
+      this.position.x += nx * overlap;
+      this.position.y += ny * overlap;
+      this.position.z += nz * overlap;
+
+      const vn = this.velocity.x * nx + this.velocity.y * ny + this.velocity.z * nz;
+      if (vn < 0) {
+        const impulse = -(1 + BALL.postRestitution) * vn;
+        this.velocity.x += nx * impulse;
+        this.velocity.y += ny * impulse;
+        this.velocity.z += nz * impulse;
+        this.afterTouchTimer = 0;
+        if (this.onPostHit && Math.abs(vn) > 2.5) {
+          this.onPostHit();
+        }
+      }
+    }
+  }
+
+  _resolveArenaCollisions() {
+    const r = BALL.radius;
+    const bounce = BALL.wallRestitution;
+    const halfGoalW = GOAL.width / 2 - r;
+
+    const inGoalX = Math.abs(this.position.x) < halfGoalW;
+    const inGoalY = this.position.y < GOAL.height - r;
+
+    if (this.position.z < GOAL.zLine + r) {
+      if (inGoalX && inGoalY) {
+        if (!this.scored && this.position.z < GOAL.zLine - r * 0.25) {
+          this.scored = true;
+          this.afterTouchTimer = 0;
+          if (this.onGoal) this.onGoal();
+        }
+
+        if (this.position.z < GOAL.zLine - GOAL.depth + r) {
+          this.position.z = GOAL.zLine - GOAL.depth + r;
+          this.velocity.z = -this.velocity.z * 0.35;
+        }
+        if (this.position.x < -halfGoalW) {
+          this.position.x = -halfGoalW;
+          this.velocity.x = -this.velocity.x * 0.4;
+        } else if (this.position.x > halfGoalW) {
+          this.position.x = halfGoalW;
+          this.velocity.x = -this.velocity.x * 0.4;
+        }
+        if (this.position.y > GOAL.height - r) {
+          this.position.y = GOAL.height - r;
+          this.velocity.y = -this.velocity.y * 0.4;
+        }
+        return;
+      }
+
+      this.position.z = GOAL.zLine + r;
+      if (this.velocity.z < 0) {
+        this.velocity.z = -this.velocity.z * bounce;
+        this.afterTouchTimer = 0;
+      }
+    }
+
+    if (this.position.z > ARENA.halfDepth - r) {
+      this.position.z = ARENA.halfDepth - r;
+      if (this.velocity.z > 0) {
+        this.velocity.z = -this.velocity.z * bounce;
+        this.afterTouchTimer = 0;
+      }
+    }
+
+    if (this.position.x < -ARENA.halfWidth + r) {
+      this.position.x = -ARENA.halfWidth + r;
+      if (this.velocity.x < 0) {
+        this.velocity.x = -this.velocity.x * bounce;
+        this.afterTouchTimer = 0;
+      }
+    } else if (this.position.x > ARENA.halfWidth - r) {
+      this.position.x = ARENA.halfWidth - r;
+      if (this.velocity.x > 0) {
+        this.velocity.x = -this.velocity.x * bounce;
+        this.afterTouchTimer = 0;
+      }
+    }
+
+    if (this.position.y > ARENA.wallTotalHeight + 2.0) {
+      this.position.y = ARENA.wallTotalHeight + 2.0;
+      if (this.velocity.y > 0) this.velocity.y = -this.velocity.y * 0.5;
+    }
+  }
+}
