@@ -129,6 +129,11 @@ export function createUI(container) {
           <button type="button" class="pref-btn" data-theme="forest">Frozen Forest</button>
           <button type="button" class="pref-btn" data-theme="space">Space Nebula</button>
         </div>
+        <div class="solo-row">
+          <button type="button" class="pref-btn" data-quality="low">Low</button>
+          <button type="button" class="pref-btn" data-quality="medium">Medium</button>
+          <button type="button" class="pref-btn active" data-quality="high">High</button>
+        </div>
         <div class="toggles-row">
           <label class="low-gfx-label">
             <input type="checkbox" id="chk-low-gfx" />
@@ -279,6 +284,7 @@ export function createUI(container) {
   const btnStart = overlay.querySelector('#btn-start');
   const slotEls = overlay.querySelectorAll('.roster-slot');
   const themeBtns = overlay.querySelectorAll('.pref-btn[data-theme]');
+  const qualityBtns = overlay.querySelectorAll('.pref-btn[data-quality]');
   const chkLowGfx = overlay.querySelector('#chk-low-gfx');
   const chkShake = overlay.querySelector('#chk-shake');
   const chkReduceMotion = overlay.querySelector('#chk-reduce-motion');
@@ -421,6 +427,15 @@ export function createUI(container) {
       const theme = btn.dataset.theme;
       themeBtns.forEach((b) => b.classList.toggle('active', b === btn));
       if (handlers.onThemeChange) handlers.onThemeChange(theme);
+    });
+  });
+
+  qualityBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const q = btn.dataset.quality;
+      qualityBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      chkLowGfx.checked = q === 'low';
+      if (handlers.onQualityChange) handlers.onQualityChange(q);
     });
   });
 

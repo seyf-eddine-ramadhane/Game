@@ -53,7 +53,15 @@ composer.addPass(impactPass);
 composer.addPass(outputPass);
 
 // World, UI, Input & Network
-const { arenaGroup, themeManager, goalNetMat, goalFrameMat } = createArena(scene);
+const {
+  arenaGroup,
+  themeManager,
+  sunLight,
+  goalNetMat,
+  goalFrameMat,
+  triggerNetRipple,
+  update: updateArena,
+} = createArena(scene);
 const celebration = new GoalCelebration(scene, goalNetMat);
 const vfx = new VfxManager(scene);
 const raycastTargets = [arenaGroup];
@@ -92,6 +100,7 @@ entities.att2.character.setCosmetics({
 const ball = new Ball(scene, null, null);
 
 let lowGraphics = false;
+let graphicsQuality = 'high'; // 'low' | 'medium' | 'high'
 let reduceMotion = false;
 let chromaticAmount = 0;
 let footstepDustTimer = 0;
@@ -216,6 +225,7 @@ net.onEvent = (ev) => {
     ui.showSaveBanner(`SAVE! ${ev.shooterId || 'Attacker'} is now the keeper`);
   } else if (ev.type === 'goal') {
     soundFX.playGoal(ev.pos || null);
+    triggerNetRipple();
     const poses = ['CELEBRATE_1', 'CELEBRATE_2', 'CELEBRATE_3'];
     entities.att1.character.triggerAction(poses[Math.floor(Math.random() * poses.length)], 1.4);
     entities.att2.character.triggerAction(poses[Math.floor(Math.random() * poses.length)], 1.4);
@@ -291,8 +301,20 @@ ui.setHandlers({
   },
   onLowGraphicsChange: (enabled) => {
     lowGraphics = enabled;
+    graphicsQuality = enabled ? 'low' : 'high';
     themeManager.setFogEnabled(!enabled);
+    themeManager.setParticlesEnabled(!enabled);
     vfx.setEnabled(!enabled);
+    renderer.shadowMap.enabled = !enabled;
+  },
+  onQualityChange: (q) => {
+    graphicsQuality = q;
+    lowGraphics = q === 'low';
+    themeManager.setFogEnabled(q !== 'low');
+    themeManager.setParticlesEnabled(q !== 'low');
+    vfx.setEnabled(q !== 'low');
+    renderer.shadowMap.enabled = q !== 'low';
+    sunLight.shadow.mapSize.set(q === 'high' ? 2048 : 1024, q === 'high' ? 2048 : 1024);
   },
   onShakeChange: (enabled) => {
     camCtrl.setShakeEnabled(enabled && !reduceMotion);
@@ -481,6 +503,26 @@ function animate() {
 
   celebration.update(visDt);
   vfx.update(visDt);
+
+  const curGoals = snap?.goals || 0;
+  const curSaves = snap?.saves || 0;
+  const curTime = snap?.roundTimeLeft ?? MATCH.roundDurationSeconds;
+  const curPassCount = snap?.ball?.passChain?.count || 0;
+  const curReqPasses = snap?.requiredPasses ?? PASS_CHAIN.requiredPasses;
+  const mins = Math.floor(Math.max(0, Math.ceil(curTime)) / 60);
+  const secs = Math.max(0, Math.ceil(curTime)) % 60;
+  const timerStr = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  const intensity = Math.max(curGoals / Math.max(1, MATCH.goalsToWin), curTime <= 15 ? 1 : 0);
+
+  updateArena(visDt, {
+    intensity,
+    goalUnlocked: curPassCount >= curReqPasses,
+    celebrating: inLocalReplay,
+    goals: curGoals,
+    saves: curSaves,
+    timerStr,
+    banner: inLocalReplay ? 'GOAL!' : snap?.freezeBanner || '',
+  });
 
   if (inLocalReplay && serverMatchState === 'GOAL_FREEZE') {
     if (replayFrames.length > 0) {
@@ -682,7 +724,7 @@ function animate() {
   // Render (with soft bloom unless low graphics is enabled)
   const activeCam = inLocalReplay && serverMatchState === 'GOAL_FREEZE' ? replayCam : cam;
   renderPass.camera = activeCam;
-  if (lowGraphics) {
+  if (graphicsQuality === 'low' || graphicsQuality === 'medium') {
     renderer.render(scene, activeCam);
   } else {
     composer.render();
