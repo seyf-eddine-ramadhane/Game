@@ -32,3 +32,10 @@
 - Added 3 attacker skill moves (`Q` Stepover, `C` Roulette, `X` Nutmeg) + Keeper Punch (`Q`) and Long Throw (`X`), mirrored in `server/physics.js` and `src/character.js`.
 - **Balance Report**: Bumped `PLAYER.walkSpeed` (`7.8 → 8.0`), `sprintSpeed` (`11.8 → 12.2`), `burstSpeed` (`16.4 → 16.8`), and `staminaRegen` (`22 → 23`) while lowering `sprintStaminaDrain` (`18 → 17`) and `burstStaminaCost` (`28 → 26`) so attackers can chain passes and still have burst stamina to attack the open corner against Pro/Legend keepers.
 - Verified with `npm run build` (0 errors) and server mode/modifier test (`MODES_OK`).
+
+## Phase 6: Netcode and Deployment
+- Reduced snapshot bandwidth in `server/room.js` by sending compact rounded (`r2`) fields only.
+- Added adaptive jitter-based interpolation delay in `src/net.js`, sequence-number (`lastSeq`) reconciliation in `src/main.js`, and simulated latency/packet-loss debug options (`simLatencyMs`, `simLossPct`).
+- Added 15-second role-preserving reconnect tokens (`reconnectToken`), `4096` byte `maxPayload`, per-socket rate limiting (90 msg/s), per-IP room cap (3), and input validation/clamping.
+- Unified HTTP + WebSocket server in `server/index.js` (serving `dist/`, `/health` endpoint, `ws://`/`wss://` support) and added `Dockerfile`.
+- Verified with `npm run build`, `/health` (`ok`), 3-client 100ms/200ms join, and `reconnectToken` role restoration (`RECONNECT_OK att1 P1`).

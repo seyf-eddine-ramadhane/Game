@@ -11,6 +11,12 @@ export class NetworkClient {
     this.names = { att1: 'Bot', att2: 'Bot', gk: 'Bot' };
     this.ready = { att1: true, att2: true, gk: true };
     this.pingMs = 0;
+    this.avgJitterMs = 0;
+    this._lastSnapArrival = 0;
+    this._lastSnapInterval = 33;
+    this.simLatencyMs = 0;
+    this.simLossPct = 0;
+    this.reconnectToken = null;
     this._pingInterval = null;
     this.snapshots = [];
     this.latestSnapshot = null;
@@ -34,6 +40,17 @@ export class NetworkClient {
       this.roomCode = msg.code;
       this.yourRole = msg.yourRole;
       this.yourPlayerId = msg.yourPlayerId;
+      if (msg.reconnectToken) {
+        this.reconnectToken = msg.reconnectToken;
+        try {
+          sessionStorage.setItem(
+            'rematch_reconnect',
+            JSON.stringify({ code: msg.code, token: msg.reconnectToken })
+          );
+        } catch {
+          // Ignore storage errors
+        }
+      }
       this.roster = msg.roster;
       if (msg.names) this.names = msg.names;
       if (msg.ready) this.ready = msg.ready;
@@ -45,7 +62,16 @@ export class NetworkClient {
     } else if (msg.type === 'quick_chat') {
       if (this.onQuickChat) this.onQuickChat(msg.role, msg.message);
     } else if (msg.type === 'snapshot') {
-      msg.receivedAt = performance.now();
+      const now = performance.now();
+      if (this._lastSnapArrival > 0) {
+        const interval = now - this._lastSnapArrival;
+        const delta = Math.abs(interval - this._lastSnapInterval);
+        this.avgJitterMs = this.avgJitterMs * 0.85 + delta * 0.15;
+        this._lastSnapInterval = interval;
+      }
+      this._lastSnapArrival = now;
+      msg.receivedAt = now;
+
       this.latestSnapshot = msg;
       this.snapshots.push(msg);
       if (this.snapshots.length > 20) this.snapshots.shift();
@@ -67,6 +93,10 @@ export class NetworkClient {
   }
 
   _stopWs() {
+    if (this._pingInterval) {
+      clearInterval(this._pingInterval);
+      this._pingInterval = null;
+    }
     if (this.ws) {
       this.ws.close();
       this.ws = null;
@@ -80,8 +110,11 @@ export class NetworkClient {
       return Promise.resolve();
     }
 
-    const host = window.location.hostname || 'localhost';
-    const url = import.meta.env.VITE_WS_URL || `ws://${host}:8080`;
+    const proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+    const host = window.location.host || 'localhost:8080';
+    const url =
+      import.meta.env.VITE_WS_URL ||
+      (import.meta.env.DEV ? `ws://${window.location.hostname || 'localhost'}:8080` : `${proto}${host}`);
 
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(url);
@@ -135,10 +168,18 @@ export class NetworkClient {
   }
 
   _send(obj) {
-    if (this.isSolo && this.worker) {
-      this.worker.postMessage(obj);
-    } else if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(obj));
+    const deliver = () => {
+      if (this.isSolo && this.worker) {
+        this.worker.postMessage(obj);
+      } else if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify(obj));
+      }
+    };
+    if (this.simLossPct > 0 && Math.random() * 100 < this.simLossPct) return;
+    if (this.simLatencyMs > 0) {
+      setTimeout(deliver, this.simLatencyMs);
+    } else {
+      deliver();
     }
   }
 
@@ -147,9 +188,18 @@ export class NetworkClient {
     this._send({ type: 'create_room', preferredRole, playerName });
   }
 
-  async joinRoom(code, preferredRole = null, playerName = null) {
+  async joinRoom(code, preferredRole = null, playerName = null, reconnectToken = null) {
     await this.connect();
-    this._send({ type: 'join_room', code, preferredRole, playerName });
+    let token = reconnectToken;
+    if (!token) {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem('rematch_reconnect') || 'null');
+        if (saved && saved.code === code) token = saved.token;
+      } catch {
+        // Ignore
+      }
+    }
+    this._send({ type: 'join_room', code, preferredRole, playerName, reconnectToken: token });
   }
 
   toggleReady() {
@@ -188,13 +238,14 @@ export class NetworkClient {
     this._send({ type: 'debug_kick' });
   }
 
-  getInterpolatedPair(interpDelayMs = 55) {
+  getInterpolatedPair(baseDelayMs = 45) {
+    const adaptiveDelay = Math.max(45, Math.min(160, baseDelayMs + this.avgJitterMs * 1.5));
     if (this.snapshots.length === 0) return null;
     if (this.snapshots.length === 1) {
       return { a: this.snapshots[0], b: this.snapshots[0], alpha: 1 };
     }
 
-    const renderTime = performance.now() - interpDelayMs;
+    const renderTime = performance.now() - adaptiveDelay;
     for (let i = this.snapshots.length - 1; i >= 1; i--) {
       const b = this.snapshots[i];
       const a = this.snapshots[i - 1];

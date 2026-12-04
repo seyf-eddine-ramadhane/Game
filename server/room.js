@@ -10,6 +10,8 @@ import {
 } from './physics.js';
 
 const ROLES = ['att1', 'att2', 'gk'];
+const r2 = (n) => Math.round(n * 100) / 100;
+const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 
 export class Room {
   constructor(code, onEmpty) {
@@ -17,6 +19,7 @@ export class Room {
     this.onEmpty = onEmpty;
 
     this.slots = { att1: null, att2: null, gk: null };
+    this.reservedTokens = new Map(); // token -> { role, playerId, timer }
     this.inputs = { att1: null, att2: null, gk: null };
     this.playerStats = new Map(); // playerId -> { playerId, goals, saves, assists }
     this.playerNumberSeq = 1;
@@ -72,7 +75,27 @@ export class Room {
     }
   }
 
-  addClient(ws, clientId, preferredRole = null, playerName = null) {
+  addClient(ws, clientId, preferredRole = null, playerName = null, reconnectToken = null) {
+    if (reconnectToken && this.reservedTokens.has(reconnectToken)) {
+      const res = this.reservedTokens.get(reconnectToken);
+      clearTimeout(res.timer);
+      this.reservedTokens.delete(reconnectToken);
+      if (!this.slots[res.role]) {
+        const client = {
+          ws,
+          id: clientId,
+          playerId: res.playerId,
+          role: res.role,
+          ready: false,
+          token: reconnectToken,
+        };
+        this.slots[res.role] = client;
+        this._syncEntityPlayerIds();
+        this.broadcastRoomState();
+        return client;
+      }
+    }
+
     let assigned = null;
     if (preferredRole && ROLES.includes(preferredRole) && !this.slots[preferredRole]) {
       assigned = preferredRole;
@@ -85,7 +108,8 @@ export class Room {
     const num = this.playerNumberSeq++;
     const cleanName = String(playerName || '').trim().slice(0, 16);
     const playerId = cleanName || `Player ${num}`;
-    const client = { ws, id: clientId, playerId, role: assigned, ready: false };
+    const token = `${this.code}-${clientId}-${Math.random().toString(36).slice(2, 8)}`;
+    const client = { ws, id: clientId, playerId, role: assigned, ready: false, token };
     this.slots[assigned] = client;
     this.inputs[assigned] = null;
     this._syncEntityPlayerIds();
@@ -104,6 +128,14 @@ export class Room {
     if (this.slots[client.role] === client) {
       this.slots[client.role] = null;
       this.inputs[client.role] = null;
+      if (client.token) {
+        const timer = setTimeout(() => this.reservedTokens.delete(client.token), 15000);
+        this.reservedTokens.set(client.token, {
+          role: client.role,
+          playerId: client.playerId,
+          timer,
+        });
+      }
     }
 
     const humanCount = ROLES.filter((r) => this.slots[r] !== null).length;
@@ -160,22 +192,45 @@ export class Room {
   }
 
   handleInput(client, payload) {
+    if (!payload || typeof payload !== 'object') return;
     const role = client.role;
     const prev = this.inputs[role] || {};
 
+    // Validate & clamp every client input on the server
+    const yaw = Number.isFinite(payload.yaw) ? clamp(payload.yaw, -100, 100) : prev.yaw ?? 0;
+    const moveX = Number.isFinite(payload.moveX) ? clamp(payload.moveX, -1, 1) : 0;
+    const moveZ = Number.isFinite(payload.moveZ) ? clamp(payload.moveZ, -1, 1) : 0;
+    let aimDir = null;
+    if (payload.aimDir && typeof payload.aimDir === 'object') {
+      const ax = Number(payload.aimDir.x) || 0;
+      const ay = Number(payload.aimDir.y) || 0;
+      const az = Number(payload.aimDir.z) || -1;
+      const len = Math.hypot(ax, ay, az) || 1;
+      aimDir = { x: ax / len, y: ay / len, z: az / len };
+    }
+
+    const kickRatio =
+      payload.kickReleaseRatio !== null && payload.kickReleaseRatio !== undefined && Number.isFinite(payload.kickReleaseRatio)
+        ? clamp(payload.kickReleaseRatio, 0, 1)
+        : prev.kickReleaseRatio ?? null;
+
     this.inputs[role] = {
-      ...payload,
-      seq: payload.seq ?? prev.seq ?? 0,
+      seq: Number.isFinite(payload.seq) ? payload.seq : prev.seq ?? 0,
+      yaw,
+      moveX,
+      moveZ,
+      sprint: Boolean(payload.sprint),
+      dribbleStance: Boolean(payload.dribbleStance),
+      lobModifier: Boolean(payload.lobModifier),
+      skillTriggered: typeof payload.skillTriggered === 'string' ? payload.skillTriggered : null,
+      aimDir,
       burstTriggered: Boolean(prev.burstTriggered || payload.burstTriggered),
       dribbleMoveTriggered: Boolean(prev.dribbleMoveTriggered || payload.dribbleMoveTriggered),
       shortPassTriggered: Boolean(prev.shortPassTriggered || payload.shortPassTriggered),
       callTriggered: Boolean(prev.callTriggered || payload.callTriggered),
       slideTriggered: Boolean(prev.slideTriggered || payload.slideTriggered),
       grabThrowTriggered: Boolean(prev.grabThrowTriggered || payload.grabThrowTriggered),
-      kickReleaseRatio:
-        payload.kickReleaseRatio !== null && payload.kickReleaseRatio !== undefined
-          ? payload.kickReleaseRatio
-          : prev.kickReleaseRatio ?? null,
+      kickReleaseRatio: kickRatio,
     };
   }
 
@@ -441,6 +496,7 @@ export class Room {
             code: this.code,
             yourRole: role,
             yourPlayerId: client.playerId,
+            reconnectToken: client.token,
             roster,
             names,
             ready,
@@ -455,23 +511,62 @@ export class Room {
     const events = this._pendingEvents;
     this._pendingEvents = [];
 
+    // Compact rounded entity & ball fields to minimize bandwidth
+    const compactEntities = {};
+    for (const role of ROLES) {
+      const e = this.entities[role];
+      compactEntities[role] = {
+        x: r2(e.x),
+        y: r2(e.y),
+        z: r2(e.z),
+        vx: r2(e.vx),
+        vz: r2(e.vz),
+        rotY: r2(e.rotY),
+        stamina: Math.round(e.stamina),
+        burstTimer: r2(e.burstTimer),
+        dribbleStance: e.dribbleStance,
+        callTimer: r2(e.callTimer),
+        lastSeq: e.lastSeq,
+        ...(role === 'gk'
+          ? {
+              holdingBall: e.holdingBall,
+              diveTimer: r2(e.diveTimer),
+              diveCooldown: r2(e.diveCooldown),
+              slideTimer: r2(e.slideTimer),
+            }
+          : {}),
+      };
+    }
+
+    const b = this.ball;
+    const compactBall = {
+      x: r2(b.x),
+      y: r2(b.y),
+      z: r2(b.z),
+      vx: r2(b.vx),
+      vy: r2(b.vy),
+      vz: r2(b.vz),
+      passChain: { count: b.passChain.count },
+      shot: b.shot,
+    };
+
     const payload = JSON.stringify({
       type: 'snapshot',
       t: Date.now(),
       matchState: this.matchState,
       gameMode: this.gameMode,
       modifiers: this.modifiers,
-      activeGoalWidth: this.modifiers.shrinking_goal
-        ? Math.max(4.4, GOAL.width - this.goals * 0.45)
-        : GOAL.width,
-      activeGoalOffsetX: this.modifiers.moving_goal
-        ? Math.sin(this.elapsedSimTime * 1.35) * 3.2
-        : 0,
+      activeGoalWidth: r2(
+        this.modifiers.shrinking_goal ? Math.max(4.4, GOAL.width - this.goals * 0.45) : GOAL.width
+      ),
+      activeGoalOffsetX: r2(
+        this.modifiers.moving_goal ? Math.sin(this.elapsedSimTime * 1.35) * 3.2 : 0
+      ),
       difficulty: this.difficulty,
       drill: this.drill,
       requiredPasses: this._getRequiredPasses(),
-      countdownTimer: this.countdownTimer,
-      roundTimeLeft: this.roundTimeLeft,
+      countdownTimer: r2(this.countdownTimer),
+      roundTimeLeft: r2(this.roundTimeLeft),
       goals: this.goals,
       saves: this.saves,
       totalPasses: this.totalPasses,
@@ -479,8 +574,8 @@ export class Room {
       goalTimeline: this.goalTimeline,
       freezeBanner: this.freezeBanner,
       stats: this.getStatsSnapshot(),
-      entities: this.entities,
-      ball: this.ball,
+      entities: compactEntities,
+      ball: compactBall,
       events,
     });
 

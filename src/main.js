@@ -117,6 +117,7 @@ let prevMatchState = 'LOBBY';
 let lastCountdownInt = -1;
 let hitStopTimer = 0;
 let inputSeq = 0;
+const pendingInputs = [];
 
 function lerpAngle(a, b, t) {
   let diff = b - a;
@@ -508,6 +509,8 @@ function animate() {
     }
 
     inputSeq += 1;
+    pendingInputs.push({ seq: inputSeq, dt });
+    if (pendingInputs.length > 60) pendingInputs.shift();
     net.sendInput({
       seq: inputSeq,
       yaw: camCtrl.yaw,
@@ -579,10 +582,14 @@ function animate() {
 
         const auth = snap.entities[myRole];
         if (auth) {
+          while (pendingInputs.length > 0 && pendingInputs[0].seq <= (auth.lastSeq || 0)) {
+            pendingInputs.shift();
+          }
           const err = Math.hypot(auth.x - myEnt.position.x, auth.z - myEnt.position.z);
-          if (err > 2.0) {
+          const slack = 0.22 + pendingInputs.length * 0.08;
+          if (err > 2.2) {
             myEnt.position.set(auth.x, auth.y, auth.z);
-          } else if (err > 0.12) {
+          } else if (err > slack) {
             myEnt.position.x = THREE.MathUtils.lerp(myEnt.position.x, auth.x, Math.min(1, 10 * dt));
             myEnt.position.y = THREE.MathUtils.lerp(myEnt.position.y, auth.y, Math.min(1, 12 * dt));
             myEnt.position.z = THREE.MathUtils.lerp(myEnt.position.z, auth.z, Math.min(1, 10 * dt));
