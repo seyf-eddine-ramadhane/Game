@@ -227,6 +227,12 @@ export const TUTORIAL = {
   storageKey: 'rematch_box_tutorial_done_v1',
 };
 
+export const COSMETICS = {
+  kitPatterns: ['solid', 'stripes', 'sash', 'hoops', 'chevron', 'split'],
+  headStyles: ['spiky', 'helmet', 'mohawk', 'headband'],
+  bootGlows: [0x45ffdf, 0xff4df0, 0xffd166],
+};
+
 export const CAMERA = {
   fov: 88, // Wide third-person FOV (85-95)
   sprintFovBonus: 8,

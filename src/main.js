@@ -8,7 +8,7 @@ import { soundFX } from './audio.js';
 import { Ball } from './ball.js';
 import { ThirdPersonCamera } from './camera.js';
 import { GoalCelebration } from './celebration.js';
-import { BALL, BALL_VFX, CAMERA, CELEBRATION, COLORS, FEEL, GOAL_ZONE, JUICE, KEEPER, MATCH, PASS_CHAIN, PLAYER, VISUALS } from './config.js';
+import { BALL, BALL_VFX, CAMERA, CELEBRATION, COLORS, COSMETICS, FEEL, GOAL_ZONE, JUICE, KEEPER, MATCH, PASS_CHAIN, PLAYER, VISUALS } from './config.js';
 import { InputManager } from './input.js';
 import { Goalkeeper } from './keeper.js';
 import { NetworkClient } from './net.js';
@@ -83,6 +83,12 @@ const entities = {
   att2: new Player(scene, { color: COLORS.p2Body, spawn: PLAYER.p2Spawn, label: 'Attacker 2' }),
   gk: new Goalkeeper(scene),
 };
+entities.att2.character.setCosmetics({
+  kitPattern: 'sash',
+  headStyle: 'mohawk',
+  bootGlow: COSMETICS.bootGlows[1],
+  number: '9',
+});
 const ball = new Ball(scene, null, null);
 
 let lowGraphics = false;
@@ -206,9 +212,13 @@ net.onEvent = (ev) => {
     ui.triggerImpactFlash('save');
     camCtrl.addShake(FEEL.shotShakeIntensity * 1.2, 0.22, ev.pos ? { x: ev.pos.x - cam.position.x, z: ev.pos.z - cam.position.z } : null);
     if (!reduceMotion) chromaticAmount = Math.max(chromaticAmount, JUICE.chromaticMax * 0.85);
+    if (ev.isCatch) entities.gk.character.triggerAction('CATCH', 0.35);
     ui.showSaveBanner(`SAVE! ${ev.shooterId || 'Attacker'} is now the keeper`);
   } else if (ev.type === 'goal') {
     soundFX.playGoal(ev.pos || null);
+    const poses = ['CELEBRATE_1', 'CELEBRATE_2', 'CELEBRATE_3'];
+    entities.att1.character.triggerAction(poses[Math.floor(Math.random() * poses.length)], 1.4);
+    entities.att2.character.triggerAction(poses[Math.floor(Math.random() * poses.length)], 1.4);
     const msg = ev.assistId
       ? `Goal! ${ev.assistId} to ${ev.scorerId || 'Teammate'}${ev.isCombo ? ' (COMBO! +1)' : ''}`
       : `Goal! ${ev.scorerId || 'Team'}`;
