@@ -36,6 +36,8 @@ const scene = new THREE.Scene();
 const getAspect = () => Math.max(0.1, window.innerWidth / window.innerHeight);
 const cam = new THREE.PerspectiveCamera(CAMERA.fov, getAspect(), 0.1, 180);
 const replayCam = new THREE.PerspectiveCamera(58, getAspect(), 0.1, 180);
+const menuCam = new THREE.PerspectiveCamera(62, getAspect(), 0.1, 200);
+let menuFlyAngle = 0;
 
 // Post-processing (soft bloom)
 const composer = new EffectComposer(renderer);
@@ -214,6 +216,15 @@ net.onEvent = (ev) => {
 const initialFeelPrefs = ui.getFeelPrefs();
 reduceMotion = initialFeelPrefs.reduceMotion;
 camCtrl.setShakeEnabled(initialFeelPrefs.screenShake && !reduceMotion);
+camCtrl.sensitivityScale = initialFeelPrefs.sensitivity ?? 1.0;
+camCtrl.invertY = Boolean(initialFeelPrefs.invertY);
+inputManager.setKeybinds(ui.getKeybinds());
+
+net.onConnectionChange = (isConn) => {
+  if (!isConn && !net.isSolo && serverMatchState !== 'LOBBY') {
+    ui.setConnectionStatus('Disconnected — Reconnecting or Back to Menu');
+  }
+};
 
 // UI handlers
 ui.setHandlers({
@@ -243,19 +254,35 @@ ui.setHandlers({
     replay.stop();
     ui.setReplayVisible(false);
   },
-  onCreateRoom: async () => {
+  onCreateRoom: async (playerName) => {
     try {
-      await net.createRoom();
+      ui.setConnectionStatus('Connecting to server...');
+      await net.createRoom(null, playerName);
     } catch (err) {
+      ui.setConnectionStatus('Connection Failed');
       ui.setError(err.message);
     }
   },
-  onJoinRoom: async (code) => {
+  onJoinRoom: async (code, playerName) => {
     try {
-      await net.joinRoom(code);
+      ui.setConnectionStatus(`Joining room ${code}...`);
+      await net.joinRoom(code, null, playerName);
     } catch (err) {
+      ui.setConnectionStatus('Could not join room');
       ui.setError(err.message);
     }
+  },
+  onToggleReady: () => {
+    net.toggleReady();
+  },
+  onInvertYChange: (val) => {
+    camCtrl.invertY = val;
+  },
+  onSensitivityChange: (val) => {
+    camCtrl.sensitivityScale = val;
+  },
+  onKeybindsChange: (binds) => {
+    inputManager.setKeybinds(binds);
   },
   onSwapRole: (targetRole) => {
     net.swapRole(targetRole);
@@ -333,6 +360,11 @@ const _camRight = new THREE.Vector3();
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
+
+  const gpNav = inputManager.pollGamepadMenuNav();
+  if (gpNav) ui.handleGamepadNav(gpNav);
+
+  ui.setPing(net.isSolo ? 0 : net.pingMs);
 
   const p1Input = inputManager.getP1Input();
   const snap = net.latestSnapshot;
@@ -688,9 +720,16 @@ function animate() {
 
   // Render (with soft bloom unless low graphics is enabled)
   const activeCam =
-    replay.active && (serverMatchState === 'GOAL_FREEZE' || serverMatchState === 'ROUND_END')
+    serverMatchState === 'LOBBY'
+      ? menuCam
+      : replay.active && (serverMatchState === 'GOAL_FREEZE' || serverMatchState === 'ROUND_END')
       ? replayCam
       : cam;
+  if (activeCam === menuCam) {
+    menuFlyAngle += dt * 0.22;
+    menuCam.position.set(Math.cos(menuFlyAngle) * 19, 8.2, Math.sin(menuFlyAngle) * 21);
+    menuCam.lookAt(0, 1.0, -4);
+  }
   renderPass.camera = activeCam;
   if (graphicsQuality === 'low' || graphicsQuality === 'medium') {
     renderer.render(scene, activeCam);
@@ -699,7 +738,13 @@ function animate() {
   }
 }
 
-if (tutorial.shouldAutoStart()) {
+const urlRoom = new URLSearchParams(window.location.search).get('room');
+if (urlRoom) {
+  ui.switchToFriendsTab();
+  net.joinRoom(urlRoom.toUpperCase(), null, ui.getPlayerName()).catch((err) => {
+    ui.setError(err.message);
+  });
+} else if (tutorial.shouldAutoStart()) {
   tutorial.start();
   ui.updateTutorial(tutorial.getCurrentStep());
   net.startSolo({ difficulty: 'rookie', drill: null, preferredRole: 'att1' });

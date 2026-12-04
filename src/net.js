@@ -8,6 +8,10 @@ export class NetworkClient {
     this.yourRole = null;
     this.yourPlayerId = null;
     this.roster = { att1: 'bot', att2: 'bot', gk: 'bot' };
+    this.names = { att1: 'Bot', att2: 'Bot', gk: 'Bot' };
+    this.ready = { att1: true, att2: true, gk: true };
+    this.pingMs = 0;
+    this._pingInterval = null;
     this.snapshots = [];
     this.latestSnapshot = null;
 
@@ -31,9 +35,13 @@ export class NetworkClient {
       this.yourRole = msg.yourRole;
       this.yourPlayerId = msg.yourPlayerId;
       this.roster = msg.roster;
+      if (msg.names) this.names = msg.names;
+      if (msg.ready) this.ready = msg.ready;
       if (this.onRoomState) this.onRoomState(msg);
+    } else if (msg.type === 'pong') {
+      this.pingMs = Math.max(1, Math.round(performance.now() - msg.t));
     } else if (msg.type === 'error') {
-      if (this.onError) this.onError(msg.message);
+      if (this.onError) this.onError(msg.message, msg.code || 'ERROR');
     } else if (msg.type === 'quick_chat') {
       if (this.onQuickChat) this.onQuickChat(msg.role, msg.message);
     } else if (msg.type === 'snapshot') {
@@ -81,6 +89,12 @@ export class NetworkClient {
 
       ws.onopen = () => {
         this.connected = true;
+        if (this._pingInterval) clearInterval(this._pingInterval);
+        this._pingInterval = setInterval(() => {
+          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this._send({ type: 'ping', t: performance.now() });
+          }
+        }, 2000);
         if (this.onConnectionChange) this.onConnectionChange(true);
         resolve();
       };
@@ -92,6 +106,10 @@ export class NetworkClient {
       };
 
       ws.onclose = () => {
+        if (this._pingInterval) {
+          clearInterval(this._pingInterval);
+          this._pingInterval = null;
+        }
         this.connected = false;
         this.roomCode = null;
         if (this.onConnectionChange) this.onConnectionChange(false);
@@ -124,14 +142,18 @@ export class NetworkClient {
     }
   }
 
-  async createRoom(preferredRole = null) {
+  async createRoom(preferredRole = null, playerName = null) {
     await this.connect();
-    this._send({ type: 'create_room', preferredRole });
+    this._send({ type: 'create_room', preferredRole, playerName });
   }
 
-  async joinRoom(code, preferredRole = null) {
+  async joinRoom(code, preferredRole = null, playerName = null) {
     await this.connect();
-    this._send({ type: 'join_room', code, preferredRole });
+    this._send({ type: 'join_room', code, preferredRole, playerName });
+  }
+
+  toggleReady() {
+    this._send({ type: 'toggle_ready' });
   }
 
   swapRole(targetRole = null) {

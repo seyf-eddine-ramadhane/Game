@@ -233,6 +233,21 @@ export const COSMETICS = {
   bootGlows: [0x45ffdf, 0xff4df0, 0xffd166],
 };
 
+export const DEFAULT_KEYBINDS = {
+  forward: 'KeyW',
+  backward: 'KeyS',
+  left: 'KeyA',
+  right: 'KeyD',
+  sprint: 'ShiftLeft',
+  dribbleStance: 'ControlLeft',
+  dribbleOrDive: 'Space',
+  lob: 'KeyF',
+  slide: 'KeyE',
+  grabThrow: 'KeyV',
+  snapBall: 'KeyR',
+  roleSwap: 'Tab',
+};
+
 export const CAMERA = {
   fov: 88, // Wide third-person FOV (85-95)
   sprintFovBonus: 8,

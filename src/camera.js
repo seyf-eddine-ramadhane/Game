@@ -11,6 +11,8 @@ export class ThirdPersonCamera {
     this.yaw = 0;
     this.pitch = CAMERA.defaultPitch;
     this.isLocked = false;
+    this.sensitivityScale = 1.0;
+    this.invertY = false;
     this.shakeEnabled = true;
     this.shakeIntensity = 0;
     this.shakeTimer = 0;
@@ -27,9 +29,11 @@ export class ThirdPersonCamera {
     if (this.usePointerLock) {
       this._onMouseMove = (e) => {
         if (!this.isLocked) return;
-        this.yaw -= e.movementX * CAMERA.sensitivity;
+        const sens = CAMERA.sensitivity * this.sensitivityScale;
+        const ySign = this.invertY ? -1 : 1;
+        this.yaw -= e.movementX * sens;
         this.pitch = THREE.MathUtils.clamp(
-          this.pitch + e.movementY * CAMERA.sensitivity,
+          this.pitch + e.movementY * sens * ySign,
           CAMERA.minPitch,
           CAMERA.maxPitch
         );

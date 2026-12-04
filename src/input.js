@@ -1,4 +1,4 @@
-import { BALL, GAMEPAD, PLAYER, QUICK_CHAT } from './config.js';
+import { BALL, DEFAULT_KEYBINDS, GAMEPAD, PLAYER, QUICK_CHAT } from './config.js';
 
 function applyDeadzone(value, deadzone) {
   const abs = Math.abs(value);
@@ -15,6 +15,8 @@ function isPressed(button, threshold = 0.5) {
 export class InputManager {
   constructor() {
     this.keys = new Set();
+    this.binds = { ...DEFAULT_KEYBINDS };
+    this._gpNavPrev = { up: false, down: false, left: false, right: false, confirm: false };
 
     // P1 edge-triggered queues & charge state
     this._p1LastShiftTap = 0;
@@ -48,7 +50,7 @@ export class InputManager {
       if (e.repeat) return;
       this.keys.add(e.code);
 
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      if (e.code === this.binds.sprint || e.code === 'ShiftRight') {
         const now = performance.now();
         if (now - this._p1LastShiftTap <= PLAYER.doubleTapWindowMs) {
           this._p1BurstQueued = true;
@@ -58,12 +60,12 @@ export class InputManager {
         }
       }
 
-      if (e.code === 'Space') {
+      if (e.code === this.binds.dribbleOrDive) {
         e.preventDefault();
         this._p1DribbleMoveQueued = true;
       }
 
-      if (e.code === 'KeyR') {
+      if (e.code === this.binds.snapBall) {
         this._p1SnapQueued = true;
       }
 
@@ -71,15 +73,15 @@ export class InputManager {
         this._p1DebugKickQueued = true;
       }
 
-      if (e.code === 'KeyE') {
+      if (e.code === this.binds.slide) {
         this._p1SlideQueued = true;
       }
 
-      if (e.code === 'KeyV') {
+      if (e.code === this.binds.grabThrow) {
         this._p1GrabThrowQueued = true;
       }
 
-      if (e.code === 'Tab') {
+      if (e.code === this.binds.roleSwap) {
         e.preventDefault();
         this._p1RoleSwapQueued = true;
       }
@@ -126,11 +128,37 @@ export class InputManager {
     window.addEventListener('contextmenu', this._onContextMenu);
   }
 
+  setKeybinds(newBinds) {
+    this.binds = { ...DEFAULT_KEYBINDS, ...newBinds };
+  }
+
+  pollGamepadMenuNav() {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const pad = Array.from(pads).find((p) => p && p.connected);
+    if (!pad) return null;
+
+    const up = isPressed(pad.buttons[12]) || (pad.axes[1] ?? 0) < -0.6;
+    const down = isPressed(pad.buttons[13]) || (pad.axes[1] ?? 0) > 0.6;
+    const left = isPressed(pad.buttons[14]) || (pad.axes[0] ?? 0) < -0.6;
+    const right = isPressed(pad.buttons[15]) || (pad.axes[0] ?? 0) > 0.6;
+    const confirm = isPressed(pad.buttons[0]);
+
+    let action = null;
+    if (up && !this._gpNavPrev.up) action = 'up';
+    else if (down && !this._gpNavPrev.down) action = 'down';
+    else if (left && !this._gpNavPrev.left) action = 'left';
+    else if (right && !this._gpNavPrev.right) action = 'right';
+    else if (confirm && !this._gpNavPrev.confirm) action = 'confirm';
+
+    this._gpNavPrev = { up, down, left, right, confirm };
+    return action;
+  }
+
   getP1Input() {
-    const forward = this.keys.has('KeyW') ? 1 : 0;
-    const backward = this.keys.has('KeyS') ? 1 : 0;
-    const right = this.keys.has('KeyD') ? 1 : 0;
-    const left = this.keys.has('KeyA') ? 1 : 0;
+    const forward = this.keys.has(this.binds.forward) ? 1 : 0;
+    const backward = this.keys.has(this.binds.backward) ? 1 : 0;
+    const right = this.keys.has(this.binds.right) ? 1 : 0;
+    const left = this.keys.has(this.binds.left) ? 1 : 0;
 
     const burstTriggered = this._p1BurstQueued;
     const dribbleMoveTriggered = this._p1DribbleMoveQueued;
@@ -165,14 +193,14 @@ export class InputManager {
     return {
       moveX: right - left,
       moveZ: forward - backward,
-      sprint: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'),
+      sprint: this.keys.has(this.binds.sprint) || this.keys.has('ShiftRight'),
       burstTriggered,
-      dribbleStance: this.keys.has('ControlLeft') || this.keys.has('ControlRight'),
+      dribbleStance: this.keys.has(this.binds.dribbleStance) || this.keys.has('ControlRight'),
       dribbleMoveTriggered,
       kickCharging: this._p1Charging,
       kickChargeRatio,
       kickReleaseRatio,
-      lobModifier: this.keys.has('KeyF'),
+      lobModifier: this.keys.has(this.binds.lob),
       shortPassTriggered,
       callTriggered,
       slideTriggered,

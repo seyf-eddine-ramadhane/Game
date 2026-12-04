@@ -19,3 +19,9 @@
 - Added team-colored confetti particles in `src/celebration.js` and Play-of-the-Match background auto-replay on the results screen.
 - Added `goalTimeline`, MVP calculation, and prominent `REMATCH` button in `server/room.js` and `src/ui.js`.
 - Verified with `npm run build` (0 errors) and 5 consecutive goal/freeze/reset/rematch loops (`5_LOOPS_OK`).
+
+## Phase 4: UI and Menus
+- Redesigned `src/ui.js` and `src/style.css` with tabbed Main Menu (`Play`, `Play with Friends`, `Settings`), player name persistence, animated `menuCam` arena fly-around background, and responsive `@media (max-width: 900px)` rules.
+- Added Lobby ready states, kit color swatches, `Copy Link` (`?room=CODE` auto-join), ping indicator (`ping`/`pong` RTT), and designed error/connection states (`ROOM_NOT_FOUND`, `ROOM_FULL`, reconnecting).
+- Upgraded HUD with SVG circular stamina meter, contextual control hints that fade after 10s, and Settings for mouse sensitivity, Invert-Y, key rebinding, colorblind-safe palette, larger HUD, and gamepad menu navigation.
+- Verified with `npm run build` (0 errors).

@@ -1,21 +1,31 @@
 import { soundFX } from './audio.js';
-import { JUICE } from './config.js';
+import { DEFAULT_KEYBINDS, JUICE } from './config.js';
 
 const ROLE_LABELS = {
-  att1: 'Attacker 1 (Cyan)',
+  att1: 'Attacker 1 (Teal)',
   att2: 'Attacker 2 (Orange)',
   gk: 'Goalkeeper (Gold)',
 };
 
-export function createUI(container) {
-  const reticle = document.createElement('div');
-  reticle.className = 'reticle center';
+const KIT_COLORS = {
+  att1: '#2ef2d0',
+  att2: '#ff7b3d',
+  gk: '#fbbf24',
+};
 
+const PREFS_KEY = 'rematch_box_ui_prefs_v1';
+const NAME_KEY = 'rematch_box_player_name_v1';
+const BINDS_KEY = 'rematch_box_keybinds_v1';
+
+export function createUI(container) {
   const speedLinesOverlay = document.createElement('div');
   speedLinesOverlay.className = 'speed-lines-overlay';
 
   const impactFlash = document.createElement('div');
   impactFlash.className = 'impact-flash';
+
+  const reticle = document.createElement('div');
+  reticle.className = 'reticle center';
 
   const powerWrap = document.createElement('div');
   powerWrap.className = 'power-bar-wrap center';
@@ -40,11 +50,12 @@ export function createUI(container) {
     <span class="hud-timer" id="timer-value">01:30</span>
     <span class="hud-saves" id="saves-value">0</span>
     <span>Saves</span>
+    <span class="ping-badge" id="ping-value"></span>
   `;
 
   const passChainPill = document.createElement('div');
   passChainPill.className = 'pass-chain-pill';
-  passChainPill.textContent = 'Passes: 0 / 1';
+  passChainPill.textContent = 'Passes: 0 / 1 • PASS FIRST';
 
   const replayBadge = document.createElement('div');
   replayBadge.className = 'replay-badge';
@@ -76,12 +87,17 @@ export function createUI(container) {
     <div id="dbg-zone">Zone: (0, -17) R=5.5m</div>
   `;
 
+  const circumference = 2 * Math.PI * 24;
   const p1Hud = document.createElement('div');
   p1Hud.className = 'player-hud p1';
   p1Hud.innerHTML = `
-    <div class="stamina-wrap">
-      <span id="bar-label">Stamina</span>
-      <div class="stamina-bar"><div class="stamina-fill p1" id="stamina-fill"></div></div>
+    <div class="stamina-ring-wrap">
+      <svg width="58" height="58" viewBox="0 0 58 58">
+        <circle cx="29" cy="29" r="24" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="5" />
+        <circle id="stamina-ring" cx="29" cy="29" r="24" fill="none" stroke="#2ef2d0" stroke-width="5"
+          stroke-dasharray="${circumference}" stroke-dashoffset="0" stroke-linecap="round" />
+      </svg>
+      <div class="stamina-ring-label" id="bar-label">100%</div>
     </div>
     <div class="hud-controls" id="controls-hint"></div>
   `;
@@ -94,14 +110,119 @@ export function createUI(container) {
   overlay.className = 'overlay';
   overlay.innerHTML = `
     <div class="overlay-card" id="overlay-card">
-      <div class="overlay-tag" id="overlay-tag">3P Online • 18-Yard Arena</div>
+      <div class="overlay-tag" id="overlay-tag">3P Co-op Arena Football</div>
       <div class="overlay-title" id="overlay-title">REMATCH BOX</div>
-      <p class="overlay-desc" id="overlay-desc">
-        Create a room or join with a 4-letter code. Empty slots are filled by bots automatically.
-      </p>
+      <p class="overlay-desc" id="overlay-desc">Pass to your teammate before scoring. A save swaps shooter &amp; keeper!</p>
 
       <div class="lobby-error" id="lobby-error"></div>
 
+      <div class="menu-nav-tabs" id="menu-tabs">
+        <button type="button" class="pref-btn active" data-tab="play">Play</button>
+        <button type="button" class="pref-btn" data-tab="friends">Play with Friends</button>
+        <button type="button" class="pref-btn" data-tab="settings">Settings</button>
+      </div>
+
+      <!-- TAB: PLAY (SOLO / TUTORIAL) -->
+      <div id="tab-play">
+        <input type="text" maxlength="16" class="name-input" id="player-name-input" placeholder="Your Player Name" />
+        <div class="solo-section" id="solo-panel">
+          <div class="solo-row">
+            <button type="button" class="pref-btn" data-diff="rookie">Rookie</button>
+            <button type="button" class="pref-btn active" data-diff="pro">Pro</button>
+            <button type="button" class="pref-btn" data-diff="legend">Legend</button>
+          </div>
+          <div class="solo-row">
+            <button type="button" class="pref-btn active" data-drill="">Full Match</button>
+            <button type="button" class="pref-btn" data-drill="shooting">Shooting</button>
+            <button type="button" class="pref-btn" data-drill="passing">Passing</button>
+            <button type="button" class="pref-btn" data-drill="keeper">Keeper Saves</button>
+          </div>
+          <div class="solo-row">
+            <button type="button" class="ui-btn" id="btn-solo">Play Solo</button>
+            <button type="button" class="ui-btn secondary" id="btn-tutorial">Tutorial</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB: PLAY WITH FRIENDS (ONLINE LOBBY) -->
+      <div id="tab-friends" style="display: none;">
+        <div class="lobby-actions" id="connect-panel">
+          <button type="button" class="ui-btn" id="btn-create">Create Room</button>
+          <div class="join-row">
+            <input type="text" maxlength="4" class="room-input" id="room-code-input" placeholder="CODE" />
+            <button type="button" class="ui-btn secondary" id="btn-join">Join</button>
+          </div>
+        </div>
+
+        <div id="room-panel" style="display: none;">
+          <div class="roster-grid" id="roster-grid">
+            <div class="roster-slot" data-role="att1">
+              <div class="kit-swatch" style="background:${KIT_COLORS.att1}"></div>
+              <div class="roster-role">Attacker 1</div>
+              <div class="roster-status" id="slot-att1">Bot</div>
+              <div class="ready-pill" id="ready-att1">Ready</div>
+            </div>
+            <div class="roster-slot" data-role="att2">
+              <div class="kit-swatch" style="background:${KIT_COLORS.att2}"></div>
+              <div class="roster-role">Attacker 2</div>
+              <div class="roster-status" id="slot-att2">Bot</div>
+              <div class="ready-pill" id="ready-att2">Ready</div>
+            </div>
+            <div class="roster-slot" data-role="gk">
+              <div class="kit-swatch" style="background:${KIT_COLORS.gk}"></div>
+              <div class="roster-role">Goalkeeper</div>
+              <div class="roster-status" id="slot-gk">Bot</div>
+              <div class="ready-pill" id="ready-gk">Ready</div>
+            </div>
+          </div>
+          <div class="solo-row">
+            <button type="button" class="ui-btn secondary" id="btn-ready">Ready</button>
+            <button type="button" class="ui-btn secondary" id="btn-copy-link">Copy Link</button>
+            <button type="button" class="ui-btn secondary" id="btn-swap-role">Swap Role</button>
+            <button type="button" class="ui-btn" id="btn-start">Start Match</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB: SETTINGS -->
+      <div id="tab-settings" style="display: none;">
+        <div class="visual-prefs">
+          <div class="theme-row">
+            <button type="button" class="pref-btn active" data-theme="volcano">Volcano</button>
+            <button type="button" class="pref-btn" data-theme="forest">Frozen Forest</button>
+            <button type="button" class="pref-btn" data-theme="space">Space Nebula</button>
+          </div>
+          <div class="solo-row">
+            <button type="button" class="pref-btn" data-quality="low">Low</button>
+            <button type="button" class="pref-btn" data-quality="medium">Medium</button>
+            <button type="button" class="pref-btn active" data-quality="high">High</button>
+          </div>
+          <div class="toggles-row">
+            <label class="low-gfx-label"><input type="checkbox" id="chk-low-gfx" /><span>Low Graphics</span></label>
+            <label class="low-gfx-label"><input type="checkbox" id="chk-shake" checked /><span>Screen Shake</span></label>
+            <label class="low-gfx-label"><input type="checkbox" id="chk-reduce-motion" /><span>Reduce Motion</span></label>
+            <label class="low-gfx-label"><input type="checkbox" id="chk-invert-y" /><span>Invert Y</span></label>
+            <label class="low-gfx-label"><input type="checkbox" id="chk-colorblind" /><span>Colorblind</span></label>
+            <label class="low-gfx-label"><input type="checkbox" id="chk-large-hud" /><span>Larger HUD</span></label>
+          </div>
+        </div>
+
+        <div class="audio-prefs">
+          <div class="audio-header">
+            <span>Audio &amp; Camera</span>
+            <button type="button" class="mute-btn" id="btn-mute">Mute</button>
+          </div>
+          <div class="audio-row"><span>Master</span><input type="range" min="0" max="100" id="vol-master" /><span id="val-master">85%</span></div>
+          <div class="audio-row"><span>SFX</span><input type="range" min="0" max="100" id="vol-sfx" /><span id="val-sfx">90%</span></div>
+          <div class="audio-row"><span>Crowd</span><input type="range" min="0" max="100" id="vol-crowd" /><span id="val-crowd">45%</span></div>
+          <div class="audio-row"><span>Music</span><input type="range" min="0" max="100" id="vol-music" /><span id="val-music">38%</span></div>
+          <div class="audio-row"><span>Sens</span><input type="range" min="30" max="250" id="cam-sens" /><span id="val-sens">1.0x</span></div>
+        </div>
+
+        <div class="keybind-grid" id="keybind-grid"></div>
+      </div>
+
+      <!-- ROUND RESULTS -->
       <div class="round-stats" id="round-stats" style="display: none;">
         <div class="team-summary-row" id="team-summary">
           <div><div class="team-summary-val" id="sum-goals">0</div><div>Team</div></div>
@@ -111,118 +232,11 @@ export function createUI(container) {
         </div>
         <div class="mvp-banner" id="mvp-banner" style="display: none;"></div>
         <table class="results-table">
-          <thead>
-            <tr>
-              <th>Player</th>
-              <th>Role</th>
-              <th>G</th>
-              <th>S</th>
-              <th>A</th>
-            </tr>
-          </thead>
+          <thead><tr><th>Player</th><th>Role</th><th>G</th><th>S</th><th>A</th></tr></thead>
           <tbody id="results-tbody"></tbody>
         </table>
         <div class="goal-timeline" id="goal-timeline" style="display: none;"></div>
-      </div>
-
-      <div class="visual-prefs">
-        <div class="theme-row">
-          <button type="button" class="pref-btn active" data-theme="volcano">Volcano</button>
-          <button type="button" class="pref-btn" data-theme="forest">Frozen Forest</button>
-          <button type="button" class="pref-btn" data-theme="space">Space Nebula</button>
-        </div>
-        <div class="solo-row">
-          <button type="button" class="pref-btn" data-quality="low">Low</button>
-          <button type="button" class="pref-btn" data-quality="medium">Medium</button>
-          <button type="button" class="pref-btn active" data-quality="high">High</button>
-        </div>
-        <div class="toggles-row">
-          <label class="low-gfx-label">
-            <input type="checkbox" id="chk-low-gfx" />
-            <span>Low Graphics</span>
-          </label>
-          <label class="low-gfx-label">
-            <input type="checkbox" id="chk-shake" checked />
-            <span>Screen Shake</span>
-          </label>
-          <label class="low-gfx-label">
-            <input type="checkbox" id="chk-reduce-motion" />
-            <span>Reduce Motion</span>
-          </label>
-        </div>
-      </div>
-
-      <div class="audio-prefs">
-        <div class="audio-header">
-          <span>Audio</span>
-          <button type="button" class="mute-btn" id="btn-mute">Mute</button>
-        </div>
-        <div class="audio-row">
-          <span>Master</span>
-          <input type="range" min="0" max="100" id="vol-master" />
-          <span id="val-master">85%</span>
-        </div>
-        <div class="audio-row">
-          <span>SFX</span>
-          <input type="range" min="0" max="100" id="vol-sfx" />
-          <span id="val-sfx">90%</span>
-        </div>
-        <div class="audio-row">
-          <span>Crowd</span>
-          <input type="range" min="0" max="100" id="vol-crowd" />
-          <span id="val-crowd">45%</span>
-        </div>
-        <div class="audio-row">
-          <span>Music</span>
-          <input type="range" min="0" max="100" id="vol-music" />
-          <span id="val-music">38%</span>
-        </div>
-      </div>
-
-      <div class="solo-section" id="solo-panel">
-        <div class="solo-row">
-          <button type="button" class="pref-btn" data-diff="rookie">Rookie</button>
-          <button type="button" class="pref-btn active" data-diff="pro">Pro</button>
-          <button type="button" class="pref-btn" data-diff="legend">Legend</button>
-        </div>
-        <div class="solo-row">
-          <button type="button" class="pref-btn active" data-drill="">Full Match</button>
-          <button type="button" class="pref-btn" data-drill="shooting">Shooting Drill</button>
-          <button type="button" class="pref-btn" data-drill="passing">Passing Drill</button>
-          <button type="button" class="pref-btn" data-drill="keeper">Keeper Drill</button>
-        </div>
-        <div class="solo-row">
-          <button type="button" class="ui-btn" id="btn-solo">Play Solo</button>
-          <button type="button" class="ui-btn secondary" id="btn-tutorial">Tutorial</button>
-        </div>
-      </div>
-
-      <div class="divider-label">Or Online 3P Co-op</div>
-
-      <div class="lobby-actions" id="connect-panel">
-        <button type="button" class="ui-btn" id="btn-create">Create Room</button>
-        <div class="join-row">
-          <input type="text" maxlength="4" class="room-input" id="room-code-input" placeholder="CODE" />
-          <button type="button" class="ui-btn secondary" id="btn-join">Join</button>
-        </div>
-      </div>
-
-      <div id="room-panel" style="display: none;">
-        <div class="roster-grid" id="roster-grid">
-          <div class="roster-slot" data-role="att1">
-            <div class="roster-role">Attacker 1</div>
-            <div class="roster-status" id="slot-att1">Bot</div>
-          </div>
-          <div class="roster-slot" data-role="att2">
-            <div class="roster-role">Attacker 2</div>
-            <div class="roster-status" id="slot-att2">Bot</div>
-          </div>
-          <div class="roster-slot" data-role="gk">
-            <div class="roster-role">Goalkeeper</div>
-            <div class="roster-status" id="slot-gk">Bot</div>
-          </div>
-        </div>
-        <button type="button" class="ui-btn" id="btn-start">Start Match</button>
+        <button type="button" class="ui-btn" id="btn-rematch">REMATCH</button>
       </div>
     </div>
   `;
@@ -250,9 +264,10 @@ export function createUI(container) {
   const scoreEl = hudTop.querySelector('#score-value');
   const savesEl = hudTop.querySelector('#saves-value');
   const timerEl = hudTop.querySelector('#timer-value');
+  const pingEl = hudTop.querySelector('#ping-value');
   const barLabelEl = p1Hud.querySelector('#bar-label');
+  const staminaRing = p1Hud.querySelector('#stamina-ring');
   const controlsHintEl = p1Hud.querySelector('#controls-hint');
-  const staminaEl = p1Hud.querySelector('#stamina-fill');
   const powerFill = powerWrap.querySelector('#power-fill');
   const powerLabel = powerWrap.querySelector('#power-label');
 
@@ -268,13 +283,18 @@ export function createUI(container) {
   const resultsTbody = overlay.querySelector('#results-tbody');
   const mvpBanner = overlay.querySelector('#mvp-banner');
   const goalTimelineEl = overlay.querySelector('#goal-timeline');
+  const btnRematch = overlay.querySelector('#btn-rematch');
+
+  const tabBtns = overlay.querySelectorAll('.pref-btn[data-tab]');
+  const tabPanels = {
+    play: overlay.querySelector('#tab-play'),
+    friends: overlay.querySelector('#tab-friends'),
+    settings: overlay.querySelector('#tab-settings'),
+  };
+
+  const nameInput = overlay.querySelector('#player-name-input');
   const connectPanel = overlay.querySelector('#connect-panel');
-  const dbgShot = debugOverlay.querySelector('#dbg-shot');
-  const dbgTarget = debugOverlay.querySelector('#dbg-target');
-  const dbgSave = debugOverlay.querySelector('#dbg-save');
-  const dbgZone = debugOverlay.querySelector('#dbg-zone');
   const roomPanel = overlay.querySelector('#room-panel');
-  const soloPanel = overlay.querySelector('#solo-panel');
   const btnSolo = overlay.querySelector('#btn-solo');
   const btnTutorial = overlay.querySelector('#btn-tutorial');
   const diffBtns = overlay.querySelectorAll('.pref-btn[data-diff]');
@@ -282,35 +302,28 @@ export function createUI(container) {
   const tutTitle = tutorialCard.querySelector('#tut-title');
   const tutDesc = tutorialCard.querySelector('#tut-desc');
   const btnSkipTut = tutorialCard.querySelector('#btn-skip-tut');
+
   const btnCreate = overlay.querySelector('#btn-create');
   const btnJoin = overlay.querySelector('#btn-join');
   const roomInput = overlay.querySelector('#room-code-input');
+  const btnReady = overlay.querySelector('#btn-ready');
+  const btnCopyLink = overlay.querySelector('#btn-copy-link');
+  const btnSwapRole = overlay.querySelector('#btn-swap-role');
   const btnStart = overlay.querySelector('#btn-start');
   const slotEls = overlay.querySelectorAll('.roster-slot');
+
   const themeBtns = overlay.querySelectorAll('.pref-btn[data-theme]');
   const qualityBtns = overlay.querySelectorAll('.pref-btn[data-quality]');
   const chkLowGfx = overlay.querySelector('#chk-low-gfx');
   const chkShake = overlay.querySelector('#chk-shake');
   const chkReduceMotion = overlay.querySelector('#chk-reduce-motion');
+  const chkInvertY = overlay.querySelector('#chk-invert-y');
+  const chkColorblind = overlay.querySelector('#chk-colorblind');
+  const chkLargeHud = overlay.querySelector('#chk-large-hud');
+  const camSensSlider = overlay.querySelector('#cam-sens');
+  const valSens = overlay.querySelector('#val-sens');
+  const keybindGrid = overlay.querySelector('#keybind-grid');
   const btnMute = overlay.querySelector('#btn-mute');
-
-  let feelPrefs = { screenShake: true, reduceMotion: false };
-  try {
-    const saved = localStorage.getItem(JUICE.prefsStorageKey);
-    if (saved) feelPrefs = { ...feelPrefs, ...JSON.parse(saved) };
-  } catch {
-    // Ignore storage errors
-  }
-  chkShake.checked = feelPrefs.screenShake;
-  chkReduceMotion.checked = feelPrefs.reduceMotion;
-
-  function saveFeelPrefs() {
-    try {
-      localStorage.setItem(JUICE.prefsStorageKey, JSON.stringify(feelPrefs));
-    } catch {
-      // Ignore storage errors
-    }
-  }
   const volSliders = {
     master: overlay.querySelector('#vol-master'),
     sfx: overlay.querySelector('#vol-sfx'),
@@ -323,6 +336,107 @@ export function createUI(container) {
     crowd: overlay.querySelector('#val-crowd'),
     music: overlay.querySelector('#val-music'),
   };
+
+  const dbgShot = debugOverlay.querySelector('#dbg-shot');
+  const dbgTarget = debugOverlay.querySelector('#dbg-target');
+  const dbgSave = debugOverlay.querySelector('#dbg-save');
+  const dbgZone = debugOverlay.querySelector('#dbg-zone');
+
+  // Load saved prefs, name, and keybinds
+  let feelPrefs = {
+    screenShake: true,
+    reduceMotion: false,
+    invertY: false,
+    colorblind: false,
+    largeHud: false,
+    sensitivity: 1.0,
+  };
+  try {
+    const saved = localStorage.getItem(JUICE.prefsStorageKey);
+    if (saved) feelPrefs = { ...feelPrefs, ...JSON.parse(saved) };
+    const savedName = localStorage.getItem(NAME_KEY);
+    if (savedName) nameInput.value = savedName;
+  } catch {
+    // Ignore storage errors
+  }
+
+  let keybinds = { ...DEFAULT_KEYBINDS };
+  try {
+    const savedBinds = localStorage.getItem(BINDS_KEY);
+    if (savedBinds) keybinds = { ...keybinds, ...JSON.parse(savedBinds) };
+  } catch {
+    // Ignore storage errors
+  }
+
+  chkShake.checked = feelPrefs.screenShake;
+  chkReduceMotion.checked = feelPrefs.reduceMotion;
+  chkInvertY.checked = feelPrefs.invertY;
+  chkColorblind.checked = feelPrefs.colorblind;
+  chkLargeHud.checked = feelPrefs.largeHud;
+  camSensSlider.value = String(Math.round(feelPrefs.sensitivity * 100));
+  valSens.textContent = `${feelPrefs.sensitivity.toFixed(1)}x`;
+  document.body.classList.toggle('colorblind', feelPrefs.colorblind);
+  document.body.classList.toggle('large-hud', feelPrefs.largeHud);
+
+  function saveFeelPrefs() {
+    try {
+      localStorage.setItem(JUICE.prefsStorageKey, JSON.stringify(feelPrefs));
+    } catch {
+      // Ignore
+    }
+  }
+
+  nameInput.addEventListener('input', () => {
+    try {
+      localStorage.setItem(NAME_KEY, nameInput.value.trim());
+    } catch {
+      // Ignore
+    }
+  });
+
+  // Render keybind rebind buttons
+  let listeningAction = null;
+  function renderKeybinds() {
+    keybindGrid.innerHTML = '';
+    for (const [action, code] of Object.entries(keybinds)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `keybind-btn ${listeningAction === action ? 'listening' : ''}`;
+      btn.innerHTML = `<span>${action}</span><strong>${listeningAction === action ? 'Press Key...' : code.replace('Key', '')}</strong>`;
+      btn.addEventListener('click', () => {
+        listeningAction = action;
+        renderKeybinds();
+      });
+      keybindGrid.appendChild(btn);
+    }
+  }
+  renderKeybinds();
+
+  window.addEventListener('keydown', (e) => {
+    if (!listeningAction) return;
+    e.preventDefault();
+    e.stopPropagation();
+    keybinds[listeningAction] = e.code;
+    listeningAction = null;
+    try {
+      localStorage.setItem(BINDS_KEY, JSON.stringify(keybinds));
+    } catch {
+      // Ignore
+    }
+    renderKeybinds();
+    if (handlers.onKeybindsChange) handlers.onKeybindsChange({ ...keybinds });
+  });
+
+  function switchTab(name) {
+    tabBtns.forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+    for (const [k, el] of Object.entries(tabPanels)) {
+      el.style.display = k === name ? 'block' : 'none';
+    }
+  }
+
+  tabBtns.forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
 
   function syncAudioUI() {
     const s = soundFX.getSettings();
@@ -340,7 +454,6 @@ export function createUI(container) {
     const s = soundFX.getSettings();
     soundFX.setSettings({ muted: !s.muted });
     syncAudioUI();
-    soundFX.playClick();
   });
 
   for (const k of ['master', 'sfx', 'crowd', 'music']) {
@@ -351,20 +464,19 @@ export function createUI(container) {
     });
   }
 
+  overlay.querySelector('#overlay-card').addEventListener('click', (e) => e.stopPropagation());
   overlay.querySelectorAll('button').forEach((btn) => {
     btn.addEventListener('mouseenter', () => soundFX.playHover());
     btn.addEventListener('click', () => soundFX.playClick());
   });
 
-  // Prevent overlay click from stealing focus on inputs/buttons
-  overlay.querySelector('#overlay-card').addEventListener('click', (e) => {
-    e.stopPropagation();
-  });
-
   let bannerTimeout = null;
+  let hintFadeTimer = null;
   let handlers = {};
   let selectedDifficulty = 'pro';
   let selectedDrill = '';
+  let currentRoomCode = '';
+  let gpFocusIdx = 0;
 
   diffBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -387,6 +499,7 @@ export function createUI(container) {
       handlers.onPlaySolo({
         difficulty: selectedDifficulty,
         drill: selectedDrill || null,
+        playerName: nameInput.value.trim(),
       });
     }
   });
@@ -407,7 +520,7 @@ export function createUI(container) {
 
   btnCreate.addEventListener('click', () => {
     lobbyError.textContent = '';
-    if (handlers.onCreateRoom) handlers.onCreateRoom();
+    if (handlers.onCreateRoom) handlers.onCreateRoom(nameInput.value.trim());
   });
 
   btnJoin.addEventListener('click', () => {
@@ -417,10 +530,34 @@ export function createUI(container) {
       lobbyError.textContent = 'Enter a 4-letter room code.';
       return;
     }
-    if (handlers.onJoinRoom) handlers.onJoinRoom(code);
+    if (handlers.onJoinRoom) handlers.onJoinRoom(code, nameInput.value.trim());
+  });
+
+  btnReady.addEventListener('click', () => {
+    if (handlers.onToggleReady) handlers.onToggleReady();
+  });
+
+  btnCopyLink.addEventListener('click', async () => {
+    if (!currentRoomCode) return;
+    const url = `${window.location.origin}${window.location.pathname}?room=${currentRoomCode}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      btnCopyLink.textContent = 'Copied!';
+      setTimeout(() => (btnCopyLink.textContent = 'Copy Link'), 1500);
+    } catch {
+      lobbyError.textContent = `Share link: ${url}`;
+    }
+  });
+
+  btnSwapRole.addEventListener('click', () => {
+    if (handlers.onSwapRole) handlers.onSwapRole(null);
   });
 
   btnStart.addEventListener('click', () => {
+    if (handlers.onStartMatch) handlers.onStartMatch();
+  });
+
+  btnRematch.addEventListener('click', () => {
     if (handlers.onStartMatch) handlers.onStartMatch();
   });
 
@@ -450,23 +587,45 @@ export function createUI(container) {
   chkLowGfx.addEventListener('change', () => {
     if (handlers.onLowGraphicsChange) handlers.onLowGraphicsChange(chkLowGfx.checked);
   });
-
   chkShake.addEventListener('change', () => {
     feelPrefs.screenShake = chkShake.checked;
     saveFeelPrefs();
     if (handlers.onShakeChange) handlers.onShakeChange(feelPrefs.screenShake);
   });
-
   chkReduceMotion.addEventListener('change', () => {
     feelPrefs.reduceMotion = chkReduceMotion.checked;
     saveFeelPrefs();
     if (handlers.onReduceMotionChange) handlers.onReduceMotionChange(feelPrefs.reduceMotion);
   });
+  chkInvertY.addEventListener('change', () => {
+    feelPrefs.invertY = chkInvertY.checked;
+    saveFeelPrefs();
+    if (handlers.onInvertYChange) handlers.onInvertYChange(feelPrefs.invertY);
+  });
+  chkColorblind.addEventListener('change', () => {
+    feelPrefs.colorblind = chkColorblind.checked;
+    document.body.classList.toggle('colorblind', feelPrefs.colorblind);
+    saveFeelPrefs();
+  });
+  chkLargeHud.addEventListener('change', () => {
+    feelPrefs.largeHud = chkLargeHud.checked;
+    document.body.classList.toggle('large-hud', feelPrefs.largeHud);
+    saveFeelPrefs();
+  });
+  camSensSlider.addEventListener('input', () => {
+    feelPrefs.sensitivity = Number(camSensSlider.value) / 100;
+    valSens.textContent = `${feelPrefs.sensitivity.toFixed(1)}x`;
+    saveFeelPrefs();
+    if (handlers.onSensitivityChange) handlers.onSensitivityChange(feelPrefs.sensitivity);
+  });
 
   function setRoleControls(role) {
     const isGK = role === 'gk';
     roleBadge.textContent = `ROLE: ${ROLE_LABELS[role] || '—'}`;
-    barLabelEl.textContent = isGK ? 'GK Dive Ready' : 'Stamina';
+    controlsHintEl.classList.remove('faded');
+    if (hintFadeTimer) clearTimeout(hintFadeTimer);
+    hintFadeTimer = setTimeout(() => controlsHintEl.classList.add('faded'), 10000);
+
     controlsHintEl.innerHTML = isGK
       ? `
         <span><kbd>WASD</kbd> Move</span>
@@ -474,22 +633,16 @@ export function createUI(container) {
         <span><kbd>E</kbd> Slide</span>
         <span><kbd>V</kbd> Grab/Throw</span>
         <span><kbd>LMB</kbd> Kick</span>
-        <span><kbd>R</kbd> Ball Cam</span>
-        <span><kbd>Tab</kbd> Swap Role</span>
-        <span><kbd>1-4</kbd> Chat</span>
+        <span><kbd>Tab</kbd> Swap</span>
       `
       : `
         <span><kbd>WASD</kbd> Move</span>
         <span><kbd>Shift/2x</kbd> Sprint/Burst</span>
         <span><kbd>Ctrl</kbd> Dribble</span>
-        <span><kbd>Space</kbd> Move</span>
         <span><kbd>LMB</kbd> Kick</span>
         <span><kbd>F</kbd> Lob</span>
         <span><kbd>RMB</kbd> Pass</span>
         <span><kbd>MMB</kbd> Call</span>
-        <span><kbd>R</kbd> Ball Cam</span>
-        <span><kbd>Tab</kbd> Swap Role</span>
-        <span><kbd>1-4</kbd> Chat</span>
       `;
   }
 
@@ -500,45 +653,74 @@ export function createUI(container) {
     setHandlers(h) {
       handlers = h;
     },
+    getKeybinds() {
+      return { ...keybinds };
+    },
+    getPlayerName() {
+      return nameInput.value.trim();
+    },
     setError(msg) {
       lobbyError.textContent = msg || '';
     },
-    setRoomState({ code, yourRole, roster, matchState }) {
+    setConnectionStatus(statusText) {
+      overlayTag.textContent = statusText;
+    },
+    setPing(ms) {
+      pingEl.textContent = ms > 0 ? `${ms}ms` : '';
+    },
+    switchToFriendsTab() {
+      switchTab('friends');
+    },
+    handleGamepadNav(action) {
+      if (overlay.classList.contains('hidden')) return;
+      const visibleBtns = Array.from(overlay.querySelectorAll('button')).filter(
+        (b) => b.offsetParent !== null
+      );
+      if (visibleBtns.length === 0) return;
+      visibleBtns.forEach((b) => b.classList.remove('gp-focus'));
+      if (action === 'down' || action === 'right') gpFocusIdx = (gpFocusIdx + 1) % visibleBtns.length;
+      else if (action === 'up' || action === 'left') gpFocusIdx = (gpFocusIdx - 1 + visibleBtns.length) % visibleBtns.length;
+      else if (action === 'confirm') {
+        visibleBtns[gpFocusIdx]?.click();
+        return;
+      }
+      visibleBtns[gpFocusIdx]?.classList.add('gp-focus');
+    },
+    setRoomState({ code, yourRole, roster, names = {}, ready = {}, matchState }) {
+      currentRoomCode = code || '';
       roomBadge.textContent = code ? `ROOM: ${code}` : 'OFFLINE';
       setRoleControls(yourRole);
 
-      connectPanel.style.display = 'none';
-      soloPanel.style.display = code === 'SOLO' ? 'block' : 'none';
-      roomPanel.style.display = code === 'SOLO' ? 'none' : 'block';
-      overlayTag.textContent =
-        code === 'SOLO' ? 'Solo Mode (Web Worker)' : `Room ${code} • Click a slot to swap role`;
+      if (code && code !== 'SOLO') {
+        switchTab('friends');
+        connectPanel.style.display = 'none';
+        roomPanel.style.display = 'block';
+      }
 
       slotEls.forEach((el) => {
         const r = el.dataset.role;
         el.classList.toggle('yours', r === yourRole);
         const statusEl = el.querySelector('.roster-status');
-        if (r === yourRole) {
-          statusEl.textContent = 'YOU';
-        } else {
-          statusEl.textContent = roster[r] === 'human' ? 'Player' : 'Bot';
-        }
+        const readyEl = el.querySelector('.ready-pill');
+        statusEl.textContent = r === yourRole ? `${names[r] || 'YOU'} (YOU)` : names[r] || (roster[r] === 'human' ? 'Player' : 'Bot');
+        const isReady = Boolean(ready[r]);
+        readyEl.classList.toggle('ready', isReady);
+        readyEl.textContent = isReady ? 'READY' : 'WAITING';
       });
 
       if (matchState === 'LOBBY') {
+        overlayTag.textContent = `Room ${code} • Share link or swap roles`;
         overlayTitle.textContent = `ROOM ${code}`;
-        overlayDesc.textContent = 'Share the room code with up to 2 friends. Click any slot to switch roles.';
         overlayDesc.style.display = 'block';
         roundStats.style.display = 'none';
-        btnStart.textContent = 'Start Match';
         overlay.classList.remove('hidden');
       }
     },
     showResumePrompt() {
       overlayTag.textContent = 'Paused (Pointer Unlocked)';
-      overlayTitle.textContent = 'CLICK TO RESUME';
+      overlayTitle.textContent = 'CLICK START / RESUME';
       overlayDesc.style.display = 'none';
       roundStats.style.display = 'none';
-      btnStart.textContent = 'Resume Match';
       overlay.classList.remove('hidden');
     },
     showRoundEnd(goals, saves, stats = [], totalPasses = 0, bestChain = 0, timeline = []) {
@@ -551,7 +733,6 @@ export function createUI(container) {
       sumPasses.textContent = String(totalPasses);
       sumChain.textContent = String(bestChain);
 
-      // Compute MVP
       let mvp = null;
       let bestScore = -1;
       for (const s of stats) {
@@ -593,8 +774,55 @@ export function createUI(container) {
         `
         )
         .join('');
-      btnStart.textContent = 'REMATCH';
       overlay.classList.remove('hidden');
+    },
+    hideOverlay() {
+      overlay.classList.add('hidden');
+    },
+    setPointerLocked(locked) {
+      reticle.classList.toggle('active', locked);
+    },
+    setScore(goals, saves = null) {
+      scoreEl.textContent = String(goals);
+      if (saves !== null) savesEl.textContent = String(saves);
+    },
+    setTimer(seconds) {
+      const s = Math.max(0, Math.ceil(seconds));
+      const mins = Math.floor(s / 60);
+      const secs = s % 60;
+      timerEl.textContent = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    },
+    showCountdown(text) {
+      if (!text) {
+        countdownBanner.classList.remove('visible');
+      } else {
+        countdownBanner.textContent = text;
+        countdownBanner.classList.add('visible');
+      }
+    },
+    setReplayVisible(visible) {
+      replayBadge.classList.toggle('visible', visible);
+    },
+    addQuickChat(sender, message) {
+      const item = document.createElement('div');
+      item.className = 'quick-chat-item';
+      item.textContent = `${sender}: ${message}`;
+      chatFeed.appendChild(item);
+      if (chatFeed.children.length > 4) {
+        chatFeed.removeChild(chatFeed.firstChild);
+      }
+      setTimeout(() => item.remove(), 2600);
+    },
+    updateStamina(ratio) {
+      const clamped = Math.max(0, Math.min(1, ratio));
+      staminaRing.style.strokeDashoffset = String(circumference * (1 - clamped));
+      barLabelEl.textContent = `${Math.round(clamped * 100)}%`;
+    },
+    updatePower(charging, ratio, isLob) {
+      powerWrap.classList.toggle('active', charging);
+      powerWrap.classList.toggle('lob', isLob);
+      powerFill.style.width = `${Math.round(ratio * 100)}%`;
+      powerLabel.textContent = isLob ? 'LOB' : 'POWER';
     },
     updateStatsHud(stats = [], yourPlayerId = null) {
       statsHud.innerHTML = stats
@@ -639,9 +867,10 @@ export function createUI(container) {
     },
     updatePassChain(count, required) {
       const prevText = passChainPill.textContent;
-      const nextText = `Passes: ${count} / ${required}`;
+      const unlocked = count >= required;
+      const nextText = `Passes: ${count} / ${required} • ${unlocked ? 'UNLOCKED' : 'PASS FIRST'}`;
       passChainPill.textContent = nextText;
-      passChainPill.classList.toggle('unlocked', count >= required);
+      passChainPill.classList.toggle('unlocked', unlocked);
       if (prevText !== nextText && count > 0) {
         passChainPill.classList.remove('punch');
         void passChainPill.offsetWidth;
@@ -665,54 +894,6 @@ export function createUI(container) {
       bannerTimeout = setTimeout(() => {
         goalBanner.classList.remove('visible', 'nogoal');
       }, 1500);
-    },
-    hideOverlay() {
-      overlay.classList.add('hidden');
-    },
-    setPointerLocked(locked) {
-      reticle.classList.toggle('active', locked);
-    },
-    setScore(goals, saves = null) {
-      scoreEl.textContent = String(goals);
-      if (saves !== null) savesEl.textContent = String(saves);
-    },
-    setTimer(seconds) {
-      const s = Math.max(0, Math.ceil(seconds));
-      const mins = Math.floor(s / 60);
-      const secs = s % 60;
-      timerEl.textContent = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-    },
-    showCountdown(text) {
-      if (!text) {
-        countdownBanner.classList.remove('visible');
-      } else {
-        countdownBanner.textContent = text;
-        countdownBanner.classList.add('visible');
-      }
-    },
-    setReplayVisible(visible) {
-      replayBadge.classList.toggle('visible', visible);
-    },
-    addQuickChat(sender, message) {
-      const item = document.createElement('div');
-      item.className = 'quick-chat-item';
-      item.textContent = `${sender}: ${message}`;
-      chatFeed.appendChild(item);
-      if (chatFeed.children.length > 4) {
-        chatFeed.removeChild(chatFeed.firstChild);
-      }
-      setTimeout(() => {
-        item.remove();
-      }, 2600);
-    },
-    updateStamina(ratio) {
-      staminaEl.style.width = `${Math.max(0, Math.min(100, ratio * 100))}%`;
-    },
-    updatePower(charging, ratio, isLob) {
-      powerWrap.classList.toggle('active', charging);
-      powerWrap.classList.toggle('lob', isLob);
-      powerFill.style.width = `${Math.round(ratio * 100)}%`;
-      powerLabel.textContent = isLob ? 'LOB' : 'POWER';
     },
     showGoalBanner(text = 'GOAL!') {
       goalBanner.textContent = text;

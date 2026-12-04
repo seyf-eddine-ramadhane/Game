@@ -1100,3 +1100,142 @@ canvas {
   pointer-events: auto;
   cursor: pointer;
 }
+
+/* Phase 4: Modern Sports UI, Circular Stamina, Settings, Colorblind, Large HUD */
+.overlay-card {
+  max-width: 540px;
+  width: calc(100% - 32px);
+  max-height: 90vh;
+  overflow-y: auto;
+}
+
+.menu-nav-tabs {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.name-input {
+  width: 100%;
+  max-width: 240px;
+  padding: 8px 14px;
+  margin: 0 auto 12px;
+  display: block;
+  border-radius: 999px;
+  border: 1px solid rgba(46, 242, 208, 0.35);
+  background: rgba(8, 14, 26, 0.9);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+  outline: none;
+}
+
+.kit-swatch {
+  width: 22px;
+  height: 12px;
+  border-radius: 4px;
+  margin: 0 auto 4px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.ready-pill {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 800;
+  text-transform: uppercase;
+  background: rgba(255, 255, 255, 0.1);
+  color: #cbd5e1;
+}
+
+.ready-pill.ready {
+  background: rgba(57, 255, 136, 0.22);
+  color: #39ff88;
+}
+
+.stamina-ring-wrap {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(11, 18, 32, 0.78);
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.stamina-ring-wrap svg {
+  transform: rotate(-90deg);
+}
+
+.stamina-ring-label {
+  position: absolute;
+  font-size: 10px;
+  font-weight: 800;
+  color: #2ef2d0;
+}
+
+.hud-controls.faded {
+  opacity: 0.28;
+  transition: opacity 0.6s ease;
+}
+
+.ping-badge {
+  font-size: 11px;
+  font-weight: 700;
+  color: #94a3b8;
+  margin-left: 6px;
+}
+
+.keybind-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 11px;
+}
+
+.keybind-btn {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e8f4f8;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.keybind-btn.listening {
+  border-color: #fbbf24;
+  color: #fbbf24;
+}
+
+.gp-focus {
+  outline: 2px solid #fbbf24 !important;
+  outline-offset: 2px;
+}
+
+body.large-hud .hud-top { transform: translateX(-50%) scale(1.16); }
+body.large-hud .pass-chain-pill { transform: translateX(-50%) scale(1.16); top: 76px; }
+body.large-hud .stamina-ring-wrap { transform: scale(1.2); }
+
+body.colorblind .hud-score,
+body.colorblind .stamina-ring-label { color: #60a5fa; }
+body.colorblind .pass-chain-pill.unlocked { color: #60a5fa; border-color: #60a5fa; }
+
+@media (max-width: 900px) {
+  .stats-hud, .debug-overlay { display: none; }
+  .hud-controls { max-width: 72vw; font-size: 10px; }
+  .roster-grid { grid-template-columns: 1fr; }
+}

@@ -69,7 +69,7 @@ export class Room {
     }
   }
 
-  addClient(ws, clientId, preferredRole = null) {
+  addClient(ws, clientId, preferredRole = null, playerName = null) {
     let assigned = null;
     if (preferredRole && ROLES.includes(preferredRole) && !this.slots[preferredRole]) {
       assigned = preferredRole;
@@ -79,13 +79,21 @@ export class Room {
 
     if (!assigned) return null;
 
-    const playerId = `Player ${this.playerNumberSeq++}`;
-    const client = { ws, id: clientId, playerId, role: assigned };
+    const num = this.playerNumberSeq++;
+    const cleanName = String(playerName || '').trim().slice(0, 16);
+    const playerId = cleanName || `Player ${num}`;
+    const client = { ws, id: clientId, playerId, role: assigned, ready: false };
     this.slots[assigned] = client;
     this.inputs[assigned] = null;
     this._syncEntityPlayerIds();
     this.broadcastRoomState();
     return client;
+  }
+
+  toggleReady(client) {
+    if (!client) return;
+    client.ready = !client.ready;
+    this.broadcastRoomState();
   }
 
   removeClient(client) {
@@ -378,6 +386,16 @@ export class Room {
       att2: this.slots.att2 ? 'human' : 'bot',
       gk: this.slots.gk ? 'human' : 'bot',
     };
+    const names = {
+      att1: this.entities.att1.playerId,
+      att2: this.entities.att2.playerId,
+      gk: this.entities.gk.playerId,
+    };
+    const ready = {
+      att1: this.slots.att1 ? this.slots.att1.ready : true,
+      att2: this.slots.att2 ? this.slots.att2.ready : true,
+      gk: this.slots.gk ? this.slots.gk.ready : true,
+    };
 
     for (const role of ROLES) {
       const client = this.slots[role];
@@ -389,6 +407,8 @@ export class Room {
             yourRole: role,
             yourPlayerId: client.playerId,
             roster,
+            names,
+            ready,
             matchState: this.matchState,
           })
         );

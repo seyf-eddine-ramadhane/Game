@@ -35,7 +35,7 @@ wss.on('connection', (ws) => {
       const room = new Room(code, (emptyCode) => rooms.delete(emptyCode));
       rooms.set(code, room);
       currentRoom = room;
-      currentClient = room.addClient(ws, clientId, msg.preferredRole);
+      currentClient = room.addClient(ws, clientId, msg.preferredRole, msg.playerName);
       return;
     }
 
@@ -43,17 +43,22 @@ wss.on('connection', (ws) => {
       const code = String(msg.code || '').trim().toUpperCase();
       const room = rooms.get(code);
       if (!room) {
-        ws.send(JSON.stringify({ type: 'error', message: `Room "${code}" not found.` }));
+        ws.send(JSON.stringify({ type: 'error', code: 'ROOM_NOT_FOUND', message: `Room "${code}" not found.` }));
         return;
       }
       if (currentRoom) currentRoom.removeClient(currentClient);
-      const client = room.addClient(ws, clientId, msg.preferredRole);
+      const client = room.addClient(ws, clientId, msg.preferredRole, msg.playerName);
       if (!client) {
-        ws.send(JSON.stringify({ type: 'error', message: `Room "${code}" is full (3/3).` }));
+        ws.send(JSON.stringify({ type: 'error', code: 'ROOM_FULL', message: `Room "${code}" is full (3/3).` }));
         return;
       }
       currentRoom = room;
       currentClient = client;
+      return;
+    }
+
+    if (msg.type === 'ping') {
+      ws.send(JSON.stringify({ type: 'pong', t: msg.t }));
       return;
     }
 
@@ -63,6 +68,8 @@ wss.on('connection', (ws) => {
       currentRoom.handleInput(currentClient, msg.payload || {});
     } else if (msg.type === 'swap_role') {
       currentRoom.swapRole(currentClient, msg.targetRole || null);
+    } else if (msg.type === 'toggle_ready') {
+      currentRoom.toggleReady(currentClient);
     } else if (msg.type === 'start_match') {
       currentRoom.startMatch();
     } else if (msg.type === 'quick_chat') {
