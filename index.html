@@ -3,10 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b0d24" />
+    <meta name="description" content="REMATCH BOX — 3-player co-op neon-arcade 18-yard box football arena in Three.js." />
+    <meta property="og:title" content="REMATCH BOX — 18-Yard Co-op Arena" />
+    <meta property="og:description" content="Pass to your teammate to unlock the goal. A save turns the shooter into the keeper!" />
+    <meta property="og:image" content="/og-preview.svg" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>REMATCH BOX — 18-Yard Arena</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
+    <div id="loading-screen" style="position:fixed;inset:0;background:#0b0d24;display:flex;align-items:center;justify-content:center;color:#2ef2d0;font-family:Inter,system-ui,sans-serif;font-weight:800;letter-spacing:0.14em;z-index:99;transition:opacity 0.25s ease;">
+      LOADING ARENA...
+    </div>
     <div id="app"></div>
     <script type="module" src="/src/main.js"></script>
   </body>

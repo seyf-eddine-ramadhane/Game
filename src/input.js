@@ -131,6 +131,10 @@ export class InputManager {
     window.addEventListener('mousedown', this._onMouseDown);
     window.addEventListener('mouseup', this._onMouseUp);
     window.addEventListener('contextmenu', this._onContextMenu);
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this._p1Charging = false;
+    });
   }
 
   setKeybinds(newBinds) {

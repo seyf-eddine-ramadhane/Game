@@ -21,6 +21,21 @@ import { createUI } from './ui.js';
 import { VfxManager } from './vfx.js';
 
 const app = document.getElementById('app');
+const loadingEl = document.getElementById('loading-screen');
+if (loadingEl) {
+  loadingEl.style.opacity = '0';
+  setTimeout(() => loadingEl.remove(), 260);
+}
+
+let soloPaused = false;
+document.addEventListener('visibilitychange', () => {
+  if (net.isSolo && document.hidden) {
+    soloPaused = true;
+    ui.showResumePrompt();
+  } else if (!document.hidden) {
+    soloPaused = false;
+  }
+});
 
 // Renderer
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -385,6 +400,7 @@ const _camRight = new THREE.Vector3();
 
 function animate() {
   requestAnimationFrame(animate);
+  if (soloPaused) return;
   const dt = Math.min(clock.getDelta(), 0.05);
 
   const gpNav = inputManager.pollGamepadMenuNav();

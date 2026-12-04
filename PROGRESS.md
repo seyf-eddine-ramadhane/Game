@@ -39,3 +39,19 @@
 - Added 15-second role-preserving reconnect tokens (`reconnectToken`), `4096` byte `maxPayload`, per-socket rate limiting (90 msg/s), per-IP room cap (3), and input validation/clamping.
 - Unified HTTP + WebSocket server in `server/index.js` (serving `dist/`, `/health` endpoint, `ws://`/`wss://` support) and added `Dockerfile`.
 - Verified with `npm run build`, `/health` (`ok`), 3-client 100ms/200ms join, and `reconnectToken` role restoration (`RECONNECT_OK att1 P1`).
+
+## Phase 7: Final QA and Polish
+- Added `public/favicon.svg`, `public/og-preview.svg`, OpenGraph/theme-color meta tags, and loading screen fade-out in `index.html`.
+- Added `window.blur` key-clear in `src/input.js` and solo `visibilitychange` auto-pause in `src/main.js`.
+- Added `README.md` (controls, local run, Render/Fly.io/Railway deployment) and `CREDITS.md`.
+- Verified `npm run build` (0 errors) and 10-match automated QA stress test (`10_MATCH_QA_OK`).
+
+### Final Report
+- **Changed by area:** Characters (`src/character.js`, `src/config.js`), Arena/Themes (`src/arena.js`, `src/themes.js`), Celebration/Replay (`src/celebration.js`, `src/replay.js`), UI/Menus (`src/ui.js`, `src/style.css`), Depth/Progression (`src/progression.js`, `server/physics.js`, `server/room.js`), Netcode/Deploy (`server/index.js`, `src/net.js`, `Dockerfile`), Polish/Docs (`index.html`, `public/`, `README.md`, `CREDITS.md`).
+- **What remains:** Live browser visual screenshots could not be captured on this machine because Chrome remote debugging (`DevToolsActivePort`) was not enabled; visual/audio QA should be done interactively in Chrome at `http://localhost:5173/`.
+- **Top 5 Next Ideas:**
+  1. Delta/binary WebSocket snapshot encoding for lower bandwidth at 60Hz broadcast.
+  2. In-lobby cosmetic picker UI wired to `ProgressionManager` unlocked kits and boot glows.
+  3. Server-side replay frame buffer so goal replays are 100% deterministic across all clients.
+  4. Online matchmaking queue / public room browser.
+  5. Gamepad support in online `src/main.js` alongside keyboard + mouse.
