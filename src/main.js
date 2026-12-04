@@ -14,6 +14,7 @@ import { Goalkeeper } from './keeper.js';
 import { NetworkClient } from './net.js';
 import { Player } from './player.js';
 import { createImpactPass } from './postfx.js';
+import { ReplayManager } from './replay.js';
 import { TutorialManager } from './tutorial.js';
 import { createUI } from './ui.js';
 import { VfxManager } from './vfx.js';
@@ -66,6 +67,7 @@ const celebration = new GoalCelebration(scene, goalNetMat);
 const vfx = new VfxManager(scene);
 const raycastTargets = [arenaGroup];
 const ui = createUI(app);
+const replay = new ReplayManager(3500);
 const tutorial = new TutorialManager();
 const inputManager = new InputManager();
 const net = new NetworkClient();
@@ -110,45 +112,11 @@ let lastCountdownInt = -1;
 let hitStopTimer = 0;
 let inputSeq = 0;
 
-// Goal replay buffer
-const MAX_REPLAY_FRAMES = 130;
-let replayFrames = [];
-let replayIndex = 0;
-let replayAccum = 0;
-let inLocalReplay = false;
-
 function lerpAngle(a, b, t) {
   let diff = b - a;
   while (diff > Math.PI) diff -= Math.PI * 2;
   while (diff < -Math.PI) diff += Math.PI * 2;
   return a + diff * t;
-}
-
-function recordReplayFrame() {
-  replayFrames.push({
-    ballPos: ball.position.clone(),
-    ballQuat: ball.mesh.quaternion.clone(),
-    att1Pos: entities.att1.position.clone(),
-    att1RotY: entities.att1.mesh.rotation.y,
-    att2Pos: entities.att2.position.clone(),
-    att2RotY: entities.att2.mesh.rotation.y,
-    gkPos: entities.gk.position.clone(),
-    gkRotY: entities.gk.mesh.rotation.y,
-  });
-  if (replayFrames.length > MAX_REPLAY_FRAMES) {
-    replayFrames.shift();
-  }
-}
-
-function applyReplayFrame(frame) {
-  ball.position.copy(frame.ballPos);
-  ball.mesh.quaternion.copy(frame.ballQuat);
-  entities.att1.position.copy(frame.att1Pos);
-  entities.att1.mesh.rotation.y = frame.att1RotY;
-  entities.att2.position.copy(frame.att2Pos);
-  entities.att2.mesh.rotation.y = frame.att2RotY;
-  entities.gk.position.copy(frame.gkPos);
-  entities.gk.mesh.rotation.y = frame.gkRotY;
 }
 
 // Network callbacks
@@ -222,6 +190,7 @@ net.onEvent = (ev) => {
     camCtrl.addShake(FEEL.shotShakeIntensity * 1.2, 0.22, ev.pos ? { x: ev.pos.x - cam.position.x, z: ev.pos.z - cam.position.z } : null);
     if (!reduceMotion) chromaticAmount = Math.max(chromaticAmount, JUICE.chromaticMax * 0.85);
     if (ev.isCatch) entities.gk.character.triggerAction('CATCH', 0.35);
+    camCtrl.triggerReleaseSnap();
     ui.showSaveBanner(`SAVE! ${ev.shooterId || 'Attacker'} is now the keeper`);
   } else if (ev.type === 'goal') {
     soundFX.playGoal(ev.pos || null);
@@ -236,10 +205,9 @@ net.onEvent = (ev) => {
     camCtrl.addShake(FEEL.goalShakeIntensity, 0.45);
     if (!reduceMotion) chromaticAmount = JUICE.chromaticMax;
     celebration.trigger(!lowGraphics);
-    inLocalReplay = true;
-    replayIndex = 0;
-    replayAccum = 0;
-    ui.setReplayVisible(true);
+    if (replay.startGoalReplay()) {
+      ui.setReplayVisible(true);
+    }
   }
 };
 
@@ -270,6 +238,10 @@ ui.setHandlers({
   onSkipTutorial: () => {
     tutorial.stop(true);
     ui.updateTutorial(null);
+  },
+  onSkipReplay: () => {
+    replay.stop();
+    ui.setReplayVisible(false);
   },
   onCreateRoom: async () => {
     try {
@@ -338,6 +310,10 @@ window.addEventListener('keydown', (e) => {
     tutorial.stop(true);
     ui.updateTutorial(null);
   }
+  if (e.code === 'Space' && replay.active && !replay.isPotmLoop) {
+    replay.stop();
+    ui.setReplayVisible(false);
+  }
 });
 
 window.addEventListener('resize', () => {
@@ -398,10 +374,10 @@ function animate() {
     goalFrameMat.emissiveIntensity = goalUnlocked ? 1.35 : 0.45;
 
     if (serverMatchState === 'COUNTDOWN') {
-      inLocalReplay = false;
+      replay.stop();
+      replay.clearBuffer();
       celebration.stop();
       ui.setReplayVisible(false);
-      replayFrames = [];
       const ceilVal = Math.ceil(snap.countdownTimer);
       if (ceilVal !== lastCountdownInt && ceilVal >= 0) {
         lastCountdownInt = ceilVal;
@@ -421,8 +397,8 @@ function animate() {
       ui.showCountdown(null);
     }
 
-    if (serverMatchState !== 'GOAL_FREEZE' && inLocalReplay) {
-      inLocalReplay = false;
+    if (serverMatchState !== 'GOAL_FREEZE' && serverMatchState !== 'ROUND_END' && replay.active) {
+      replay.stop();
       celebration.stop();
       ui.setReplayVisible(false);
     }
@@ -433,12 +409,14 @@ function animate() {
 
     if (serverMatchState === 'ROUND_END' && prevMatchState !== 'ROUND_END') {
       if (document.pointerLockElement) document.exitPointerLock();
+      replay.startPlayOfTheMatch();
       ui.showRoundEnd(
         snap.goals,
         snap.saves,
         snap.stats || [],
         snap.totalPasses || 0,
-        snap.bestPassChain || 0
+        snap.bestPassChain || 0,
+        snap.goalTimeline || []
       );
     }
 
@@ -517,32 +495,19 @@ function animate() {
   updateArena(visDt, {
     intensity,
     goalUnlocked: curPassCount >= curReqPasses,
-    celebrating: inLocalReplay,
+    celebrating: replay.active,
     goals: curGoals,
     saves: curSaves,
     timerStr,
-    banner: inLocalReplay ? 'GOAL!' : snap?.freezeBanner || '',
+    banner: replay.active ? 'GOAL!' : snap?.freezeBanner || '',
   });
 
-  if (inLocalReplay && serverMatchState === 'GOAL_FREEZE') {
-    if (replayFrames.length > 0) {
-      replayAccum += dt * 60 * MATCH.replaySlowMo;
-      while (replayAccum >= 1 && replayIndex < replayFrames.length) {
-        replayAccum -= 1;
-        applyReplayFrame(replayFrames[replayIndex]);
-        ball.updateTrail();
-        replayIndex += 1;
-      }
+  if (replay.active && (serverMatchState === 'GOAL_FREEZE' || serverMatchState === 'ROUND_END')) {
+    const stillPlaying = replay.update(dt, ball, entities, replayCam);
+    ball.updateTrail();
+    if (!stillPlaying) {
+      ui.setReplayVisible(false);
     }
-    // Quick camera push-in toward the goal during replay
-    const pushProgress = Math.min(1, celebration.elapsed / 1.4);
-    const camZ = THREE.MathUtils.lerp(-3.5, -3.5 - CELEBRATION.replayPushInDist, pushProgress);
-    replayCam.position.set(
-      THREE.MathUtils.clamp(ball.position.x + 6.5, -10, 10),
-      3.6 - pushProgress * 0.9,
-      camZ
-    );
-    replayCam.lookAt(ball.position);
   } else {
     if (hitStopTimer > 0) {
       hitStopTimer = Math.max(0, hitStopTimer - dt);
@@ -624,7 +589,7 @@ function animate() {
       }
 
       if (serverMatchState === 'PLAYING') {
-        recordReplayFrame();
+        replay.record(ball, entities);
       }
     }
   }
@@ -722,7 +687,10 @@ function animate() {
   lastSnapshotEvents = [];
 
   // Render (with soft bloom unless low graphics is enabled)
-  const activeCam = inLocalReplay && serverMatchState === 'GOAL_FREEZE' ? replayCam : cam;
+  const activeCam =
+    replay.active && (serverMatchState === 'GOAL_FREEZE' || serverMatchState === 'ROUND_END')
+      ? replayCam
+      : cam;
   renderPass.camera = activeCam;
   if (graphicsQuality === 'low' || graphicsQuality === 'medium') {
     renderer.render(scene, activeCam);

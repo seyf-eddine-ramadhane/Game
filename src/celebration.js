@@ -13,16 +13,20 @@ export class GoalCelebration {
     this.group.visible = false;
     scene.add(this.group);
 
-    // 1) Pooled Instanced Particles
-    const pGeo = new THREE.OctahedronGeometry(0.14, 0);
-    const pMat = new THREE.MeshBasicMaterial({ color: COLORS.accentCyan });
+    // 1) Pooled Instanced Team-Colored Confetti Particles
+    const pGeo = new THREE.BoxGeometry(0.18, 0.08, 0.24);
+    const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.particles = new THREE.InstancedMesh(pGeo, pMat, CELEBRATION.particleCount);
     this.particleData = [];
+    const confettiPalette = [COLORS.accentCyan, COLORS.accentOrange, 0xfbbf24, 0xffffff];
+    const col = new THREE.Color();
     for (let i = 0; i < CELEBRATION.particleCount; i++) {
       this.particleData.push({
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
       });
+      col.setHex(confettiPalette[i % confettiPalette.length]);
+      this.particles.setColorAt(i, col);
     }
     this.group.add(this.particles);
 

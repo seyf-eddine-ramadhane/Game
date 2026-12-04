@@ -48,7 +48,7 @@ export function createUI(container) {
 
   const replayBadge = document.createElement('div');
   replayBadge.className = 'replay-badge';
-  replayBadge.textContent = '● GOAL REPLAY';
+  replayBadge.textContent = '● GOAL REPLAY (Click / Space to Skip)';
 
   const countdownBanner = document.createElement('div');
   countdownBanner.className = 'countdown-banner';
@@ -109,6 +109,7 @@ export function createUI(container) {
           <div><div class="team-summary-val" id="sum-passes">0</div><div>Passes</div></div>
           <div><div class="team-summary-val" id="sum-chain">0</div><div>Best Chain</div></div>
         </div>
+        <div class="mvp-banner" id="mvp-banner" style="display: none;"></div>
         <table class="results-table">
           <thead>
             <tr>
@@ -121,6 +122,7 @@ export function createUI(container) {
           </thead>
           <tbody id="results-tbody"></tbody>
         </table>
+        <div class="goal-timeline" id="goal-timeline" style="display: none;"></div>
       </div>
 
       <div class="visual-prefs">
@@ -264,6 +266,8 @@ export function createUI(container) {
   const sumPasses = overlay.querySelector('#sum-passes');
   const sumChain = overlay.querySelector('#sum-chain');
   const resultsTbody = overlay.querySelector('#results-tbody');
+  const mvpBanner = overlay.querySelector('#mvp-banner');
+  const goalTimelineEl = overlay.querySelector('#goal-timeline');
   const connectPanel = overlay.querySelector('#connect-panel');
   const dbgShot = debugOverlay.querySelector('#dbg-shot');
   const dbgTarget = debugOverlay.querySelector('#dbg-target');
@@ -395,6 +399,10 @@ export function createUI(container) {
   btnSkipTut.addEventListener('click', (e) => {
     e.stopPropagation();
     if (handlers.onSkipTutorial) handlers.onSkipTutorial();
+  });
+
+  replayBadge.addEventListener('click', () => {
+    if (handlers.onSkipReplay) handlers.onSkipReplay();
   });
 
   btnCreate.addEventListener('click', () => {
@@ -533,7 +541,7 @@ export function createUI(container) {
       btnStart.textContent = 'Resume Match';
       overlay.classList.remove('hidden');
     },
-    showRoundEnd(goals, saves, stats = [], totalPasses = 0, bestChain = 0) {
+    showRoundEnd(goals, saves, stats = [], totalPasses = 0, bestChain = 0, timeline = []) {
       overlayTag.textContent = `Full Time • Team Score: ${goals}`;
       overlayTitle.textContent = 'MATCH RESULTS';
       overlayDesc.style.display = 'none';
@@ -542,6 +550,36 @@ export function createUI(container) {
       sumSaves.textContent = String(saves);
       sumPasses.textContent = String(totalPasses);
       sumChain.textContent = String(bestChain);
+
+      // Compute MVP
+      let mvp = null;
+      let bestScore = -1;
+      for (const s of stats) {
+        const pts = s.goals * 3 + s.saves * 2 + s.assists * 2;
+        if (pts > bestScore) {
+          bestScore = pts;
+          mvp = s;
+        }
+      }
+      if (mvp && bestScore > 0) {
+        mvpBanner.style.display = 'block';
+        mvpBanner.textContent = `MVP: ${mvp.playerId} (${mvp.goals}G / ${mvp.saves}S / ${mvp.assists}A)`;
+      } else {
+        mvpBanner.style.display = 'none';
+      }
+
+      if (timeline && timeline.length > 0) {
+        goalTimelineEl.style.display = 'block';
+        goalTimelineEl.innerHTML = timeline
+          .map(
+            (g) =>
+              `<div><strong>${g.timeElapsed}s</strong> — ${g.assistId ? `${g.assistId} → ` : ''}${g.scorerId} (${g.passCount} passes)</div>`
+          )
+          .join('');
+      } else {
+        goalTimelineEl.style.display = 'none';
+      }
+
       resultsTbody.innerHTML = stats
         .map(
           (s) => `
@@ -555,7 +593,7 @@ export function createUI(container) {
         `
         )
         .join('');
-      btnStart.textContent = 'Rematch';
+      btnStart.textContent = 'REMATCH';
       overlay.classList.remove('hidden');
     },
     updateStatsHud(stats = [], yourPlayerId = null) {

@@ -13,3 +13,9 @@
 - Upgraded `src/themes.js` with volcano embers & beat-pulsing lava, frozen forest falling snow & aurora ribbon, and space nebula shader & rotating ringed planet, with full geometry + material disposal on theme switch.
 - Added Low / Medium / High quality selector alongside Low Graphics toggle.
 - Verified with `npm run build` (0 errors).
+
+## Phase 3: Goal Moments, Replay, Results
+- Replaced frame-capped replay with time-based `ReplayManager` (`src/replay.js`) recording a 3.5-second window with smooth frame interpolation, slow-motion on the strike, 3 broadcast camera angles, and a skip option (`Space` / click).
+- Added team-colored confetti particles in `src/celebration.js` and Play-of-the-Match background auto-replay on the results screen.
+- Added `goalTimeline`, MVP calculation, and prominent `REMATCH` button in `server/room.js` and `src/ui.js`.
+- Verified with `npm run build` (0 errors) and 5 consecutive goal/freeze/reset/rematch loops (`5_LOOPS_OK`).

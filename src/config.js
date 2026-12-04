@@ -129,8 +129,8 @@ export const MATCH = {
   goalsToWin: 5,
   countdownSeconds: 3,
   saveFreezeSeconds: 1.5,
-  goalFreezeSeconds: 1.6,
-  replayDurationSeconds: 2.2,
+  goalFreezeSeconds: 3.2,
+  replayDurationSeconds: 3.5,
   replaySlowMo: 0.65,
   ballInFrontOffsetZ: -1.15,
 };

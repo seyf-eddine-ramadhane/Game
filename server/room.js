@@ -36,6 +36,7 @@ export class Room {
     this.saves = 0;
     this.totalPasses = 0;
     this.bestPassChain = 0;
+    this.goalTimeline = [];
     this.roundTimeLeft = MATCH.roundDurationSeconds;
     this.countdownTimer = 0;
     this.freezeTimer = 0;
@@ -188,6 +189,7 @@ export class Room {
     this.saves = 0;
     this.totalPasses = 0;
     this.bestPassChain = 0;
+    this.goalTimeline = [];
     this.roundTimeLeft = MATCH.roundDurationSeconds;
     this.playerStats.clear();
     this._syncEntityPlayerIds();
@@ -305,6 +307,12 @@ export class Room {
             if (ev.assistId) {
               this._ensureStats(ev.assistId).assists += 1;
             }
+            this.goalTimeline.push({
+              timeElapsed: Math.round(MATCH.roundDurationSeconds - this.roundTimeLeft),
+              scorerId: ev.scorerId || 'Team',
+              assistId: ev.assistId || null,
+              passCount: ev.passCount || 0,
+            });
             this.freezeBanner = '';
             this.matchState = 'GOAL_FREEZE';
             this.freezeTimer = MATCH.goalFreezeSeconds;
@@ -405,6 +413,7 @@ export class Room {
       saves: this.saves,
       totalPasses: this.totalPasses,
       bestPassChain: this.bestPassChain,
+      goalTimeline: this.goalTimeline,
       freezeBanner: this.freezeBanner,
       stats: this.getStatsSnapshot(),
       entities: this.entities,
