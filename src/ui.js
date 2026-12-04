@@ -767,8 +767,9 @@ export function createUI(container) {
       overlay.classList.remove('hidden');
     },
     showRoundEnd(goals, saves, stats = [], totalPasses = 0, bestChain = 0, timeline = []) {
-      overlayTag.textContent = `Full Time • Team Score: ${goals}`;
-      overlayTitle.textContent = 'MATCH RESULTS';
+      const winnerText = goals > saves ? 'ATTACKERS WIN!' : goals < saves ? 'GOALKEEPER WINS!' : 'DRAW!';
+      overlayTag.textContent = `Full Time • Team ${goals} — ${saves} Saves`;
+      overlayTitle.textContent = winnerText;
       overlayDesc.style.display = 'none';
       roundStats.style.display = 'block';
       sumGoals.textContent = String(goals);

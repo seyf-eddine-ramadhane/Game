@@ -1,4 +1,4 @@
-import { ARENA, BALL, BOT_DIFFICULTIES, GOAL, GOAL_ZONE, KEEPER, MATCH, PASS_CHAIN, PLAYER, SHOT } from '../src/config.js';
+import { ARENA, BALL, BOT_DIFFICULTIES, GOAL, GOAL_ZONE, KEEPER, MATCH, PASS_CHAIN, PASSING, PLAYER, POSSESSION, RIG, SHOT, TIMINGS } from '../src/config.js';
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
@@ -59,6 +59,10 @@ export function createEntityState(role) {
     botKickCooldown: 0,
     botCallCooldown: 0,
     skillCooldown: 0,
+    possessLockout: 0,
+    stridePhase: 0,
+    lastTouchStride: -10,
+    pendingKick: null,
     botPhase: Math.random() * Math.PI * 2,
     playerId: 'Bot',
     lastSeq: 0,
@@ -75,6 +79,9 @@ export function createBallState() {
     vz: 0,
     scored: false,
     heldByRole: null,
+    ownerRole: null,
+    intendedReceiverRole: null,
+    receiverExpiry: 0,
     afterTouchTimer: 0,
     afterTouchRole: null,
     lastTouchId: null,
@@ -181,7 +188,7 @@ function getRightXZ(yaw) {
   return { x: Math.cos(yaw), z: -Math.sin(yaw) };
 }
 
-function kickBall(ball, aimDir, speed, lift, ownerRole = null) {
+function kickBall(ball, aimDir, speed, lift, ownerRole = null, entities = null) {
   const horizLen = Math.hypot(aimDir.x, aimDir.z);
   const hx = horizLen > 0.0001 ? aimDir.x / horizLen : 0;
   const hz = horizLen > 0.0001 ? aimDir.z / horizLen : -1;
@@ -191,6 +198,63 @@ function kickBall(ball, aimDir, speed, lift, ownerRole = null) {
   ball.vy = Math.max(0, (aimDir.y || 0) * speed * 0.45) + lift;
   ball.afterTouchTimer = BALL.afterTouchDuration;
   ball.afterTouchRole = ownerRole;
+  ball.ownerRole = null;
+  if (ownerRole && entities && entities[ownerRole]) {
+    entities[ownerRole].possessLockout = POSSESSION.reacquireLockout;
+  }
+}
+
+function solveAssistedPass(ball, passer, teammate, aimDir, isLob, chargeRatio = 0.4, gravity = BALL.gravity) {
+  if (!teammate) return null;
+  const dx = teammate.x - ball.x;
+  const dz = teammate.z - ball.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 0.8 || dist > PASSING.maxRange) return null;
+
+  const hLen = Math.hypot(aimDir.x, aimDir.z) || 1;
+  const ax = aimDir.x / hLen;
+  const az = aimDir.z / hLen;
+  const dot = (dx / dist) * ax + (dz / dist) * az;
+  const minCos = Math.cos((PASSING.coneAngleDeg * Math.PI) / 180);
+  if (dot < minCos) return null;
+
+  // Iterate 3 times to lead teammate's foot position
+  let t = isLob
+    ? lerp(PASSING.lobFlightTimeMin, PASSING.lobFlightTimeMax, clamp(dist / 20, 0, 1))
+    : dist / lerp(10.5, 16.5, chargeRatio);
+  let lx = teammate.x;
+  let lz = teammate.z;
+  for (let i = 0; i < 3; i++) {
+    lx = clamp(teammate.x + teammate.vx * t, -ARENA.halfWidth + 0.6, ARENA.halfWidth - 0.6);
+    lz = clamp(teammate.z + teammate.vz * t, -ARENA.halfDepth + 0.6, ARENA.halfDepth - 0.6);
+    const ld = Math.hypot(lx - ball.x, lz - ball.z);
+    if (isLob) {
+      t = lerp(PASSING.lobFlightTimeMin, PASSING.lobFlightTimeMax, clamp(ld / 20, 0, 1));
+    } else {
+      const pace = lerp(10.5, 17.5, chargeRatio);
+      t = Math.max(0.15, ld / pace);
+    }
+  }
+
+  const fx = lx - ball.x;
+  const fz = lz - ball.z;
+  const fDist = Math.hypot(fx, fz) || 1;
+  const dir = { x: fx / fDist, y: 0, z: fz / fDist };
+
+  if (isLob) {
+    const horizSpeed = clamp(fDist / t, PASSING.minSpeed, PASSING.maxSpeed);
+    const lift = 0.5 * gravity * t;
+    return { dir, speed: horizSpeed, lift, flightTime: t };
+  }
+
+  // Ground pass: compensate for turf friction so ball arrives with controlled pace
+  const frictionComp = Math.pow(BALL.groundFriction, t * 60);
+  const reqSpeed = clamp(
+    (fDist / t) / Math.max(0.55, frictionComp) + PASSING.arrivalSpeed * 0.35,
+    PASSING.minSpeed,
+    PASSING.maxSpeed
+  );
+  return { dir, speed: reqSpeed, lift: 0.25, flightTime: t };
 }
 
 export function stepAttacker(
@@ -209,6 +273,57 @@ export function stepAttacker(
   if (ent.callTimer > 0) ent.callTimer = Math.max(0, ent.callTimer - dt);
   if (ent.dribbleMoveCooldown > 0) ent.dribbleMoveCooldown = Math.max(0, ent.dribbleMoveCooldown - dt);
   if (ent.skillCooldown > 0) ent.skillCooldown = Math.max(0, ent.skillCooldown - dt);
+  if (ent.possessLockout > 0) ent.possessLockout = Math.max(0, ent.possessLockout - dt);
+  if (ent.pendingKick) {
+    ent.pendingKick.timer -= dt;
+    if (ent.pendingKick.timer <= 0) {
+      const pk = ent.pendingKick;
+      ent.pendingKick = null;
+      const d = Math.hypot(ball.x - ent.x, ball.z - ent.z);
+      if (d <= BALL.kickRange + TIMINGS.kickReachMargin && !ball.heldByRole) {
+        kickBall(ball, pk.dir, pk.speed, pk.lift, ent.role);
+        ent.possessLockout = POSSESSION.reacquireLockout;
+        registerAttackerTouch(ball, ent, events);
+        if (pk.receiverRole) {
+          ball.intendedReceiverRole = pk.receiverRole;
+          ball.receiverExpiry = pk.receiverExpiry;
+        }
+        if (pk.isShot) {
+          const totalSpeed = Math.hypot(ball.vx, ball.vy, ball.vz);
+          if (pk.ratio >= SHOT.minPowerThreshold || totalSpeed >= SHOT.minBallSpeed) {
+            ball.shot = {
+              active: true,
+              shooterRole: ent.role,
+              shooterId: ent.playerId,
+              onTarget: isShotOnTarget(ball),
+              saved: false,
+              shotDist: Math.hypot(ball.x, ball.z - GOAL.zLine),
+              isBicycle: ball.y >= 0.85,
+            };
+          } else {
+            ball.shot.active = false;
+            ball.shot.onTarget = false;
+            ball.shot.saved = false;
+          }
+        } else {
+          ball.shot.active = false;
+          ball.shot.onTarget = false;
+          ball.shot.saved = false;
+        }
+        events.push({
+          type: 'kick',
+          role: ent.role,
+          power: pk.ratio,
+          kickType: pk.kickType,
+          pos: { x: ball.x, y: ball.y, z: ball.z },
+        });
+      }
+    }
+  }
+  const curSpeed = Math.hypot(ent.vx, ent.vz);
+  if (curSpeed > 0.2) {
+    ent.stridePhase += (curSpeed * dt * Math.PI * 2) / RIG.strideLength;
+  }
   if (ent.botKickCooldown > 0) ent.botKickCooldown = Math.max(0, ent.botKickCooldown - dt);
   if (ent.botCallCooldown > 0) ent.botCallCooldown = Math.max(0, ent.botCallCooldown - dt);
   ent.botPhase = (ent.botPhase || 0) + dt * 1.4;
@@ -390,47 +505,54 @@ export function stepAttacker(
         const ratio = clamp(input.kickReleaseRatio, 0, 1);
         const aimDir = input.aimDir || { ...getForwardXZ(ent.yaw), y: 0 };
         const isLob = Boolean(input.lobModifier);
+        const isGroundPass = !isLob && ratio < BALL.quickTapThreshold;
         let speed;
         let lift;
         let kickType = 'driven';
-        if (isLob) {
-          kickType = 'lob';
-          speed = lerp(BALL.minKickSpeed, BALL.maxKickSpeed, ratio) * BALL.lobSpeedScale;
-          lift = lerp(BALL.lobMinLift, BALL.lobMaxLift, ratio);
-        } else if (ratio < BALL.quickTapThreshold) {
-          kickType = 'ground';
-          speed = BALL.minKickSpeed;
-          lift = BALL.minKickLift;
-          aimDir.y = 0;
+        let finalDir = aimDir;
+
+        if (isLob || isGroundPass) {
+          const grav = modifiers.low_gravity ? BALL.gravity * 0.55 : BALL.gravity;
+          const assisted = solveAssistedPass(ball, ent, teammate, aimDir, isLob, ratio, grav);
+          if (assisted) {
+            finalDir = assisted.dir;
+            speed = assisted.speed;
+            lift = assisted.lift;
+            kickType = isLob ? 'lob' : 'ground';
+            ball.intendedReceiverRole = teammate.role;
+            ball.receiverExpiry = assisted.flightTime + PASSING.receiverTagExpiryMargin;
+          } else if (isLob) {
+            kickType = 'lob';
+            speed = lerp(BALL.minKickSpeed, BALL.maxKickSpeed, ratio) * BALL.lobSpeedScale;
+            lift = lerp(BALL.lobMinLift, BALL.lobMaxLift, ratio);
+          } else {
+            kickType = 'ground';
+            speed = BALL.minKickSpeed;
+            lift = BALL.minKickLift;
+            finalDir.y = 0;
+          }
         } else {
+          // Shots stay 100% manual
           speed = lerp(BALL.minKickSpeed, BALL.maxKickSpeed, ratio);
           lift = lerp(BALL.minKickLift, BALL.maxKickLift, ratio);
         }
         const speedScale = modifiers.fast_ball ? 1.25 : 1.0;
-        kickBall(ball, aimDir, speed * speedScale, lift, ent.role);
-        registerAttackerTouch(ball, ent, events);
-        const totalSpeed = Math.hypot(ball.vx, ball.vy, ball.vz);
-        if (ratio >= SHOT.minPowerThreshold || totalSpeed >= SHOT.minBallSpeed) {
-          ball.shot = {
-            active: true,
-            shooterRole: ent.role,
-            shooterId: ent.playerId,
-            onTarget: isShotOnTarget(ball),
-            saved: false,
-            shotDist: Math.hypot(ball.x, ball.z - GOAL.zLine),
-            isBicycle: ball.y >= 0.85,
-          };
-        } else {
-          ball.shot.active = false;
-          ball.shot.onTarget = false;
-          ball.shot.saved = false;
-        }
-        events.push({
-          type: 'kick',
-          power: ratio,
+        const contactDelay = isLob
+          ? TIMINGS.lobContactDelay
+          : isGroundPass
+          ? TIMINGS.passContactDelay
+          : TIMINGS.shotContactDelay;
+        ent.pendingKick = {
+          timer: contactDelay,
+          dir: finalDir,
+          speed: speed * speedScale,
+          lift,
+          ratio,
           kickType,
-          pos: { x: ball.x, y: ball.y, z: ball.z },
-        });
+          isShot: !isLob && !isGroundPass,
+          receiverRole: (isLob || isGroundPass) && ball.intendedReceiverRole ? ball.intendedReceiverRole : null,
+          receiverExpiry: ball.receiverExpiry,
+        };
       }
     }
 
@@ -438,14 +560,23 @@ export function stepAttacker(
       const d = Math.hypot(ball.x - ent.x, ball.z - ent.z);
       if (d <= BALL.kickRange && ball.y <= 1.8) {
         const aimDir = input.aimDir || { ...getForwardXZ(ent.yaw), y: 0 };
-        aimDir.y = 0;
-        kickBall(ball, aimDir, BALL.shortPassSpeed, BALL.shortPassLift, ent.role);
+        const assisted = solveAssistedPass(ball, ent, teammate, aimDir, false, 0.35);
+        if (assisted) {
+          kickBall(ball, assisted.dir, assisted.speed, assisted.lift, ent.role);
+          ball.intendedReceiverRole = teammate.role;
+          ball.receiverExpiry = assisted.flightTime + PASSING.receiverTagExpiryMargin;
+        } else {
+          aimDir.y = 0;
+          kickBall(ball, aimDir, BALL.shortPassSpeed, BALL.shortPassLift, ent.role);
+        }
+        ent.possessLockout = POSSESSION.reacquireLockout;
         registerAttackerTouch(ball, ent, events);
         ball.shot.active = false;
         ball.shot.onTarget = false;
         ball.shot.saved = false;
         events.push({
           type: 'kick',
+          role: ent.role,
           power: 0.25,
           kickType: 'ground',
           pos: { x: ball.x, y: ball.y, z: ball.z },
@@ -934,22 +1065,73 @@ export function stepBall(
     ball.vz *= drag;
   }
 
-  // Attacker dribble stance & body collision
+  if (ball.receiverExpiry > 0) {
+    ball.receiverExpiry = Math.max(0, ball.receiverExpiry - dt);
+    if (ball.receiverExpiry <= 0) ball.intendedReceiverRole = null;
+  }
+
+  // Possession hysteresis + cushioned pass receive + attacker dribble + body overlap
+  if (ball.ownerRole) {
+    const owner = entities[ball.ownerRole];
+    const od = owner ? Math.hypot(ball.x - owner.x, ball.z - owner.z) : 999;
+    if (!owner || owner.possessLockout > 0 || od > POSSESSION.maxDistance || ball.y > POSSESSION.maxBallHeight) {
+      ball.ownerRole = null;
+    }
+  }
+
   for (const role of ['att1', 'att2']) {
     const ent = entities[role];
     const dx = ball.x - ent.x;
     const dz = ball.z - ent.z;
     const dist = Math.hypot(dx, dz);
+    const relSpeed = Math.hypot(ball.vx - ent.vx, ball.vz - ent.vz);
 
-    if (ent.dribbleStance && dist <= PLAYER.dribbleStanceRange && ball.y <= 1.05) {
-      const fx = -Math.sin(ent.rotY);
-      const fz = -Math.cos(ent.rotY);
-      const tx = ent.x + fx * PLAYER.dribbleStanceHoldDist;
-      const tz = ent.z + fz * PLAYER.dribbleStanceHoldDist;
-      const pull = Math.min(1, PLAYER.dribbleStancePull * dt);
-      ball.vx = lerp(ball.vx, ent.vx + (tx - ball.x) * 10.0, pull);
-      ball.vz = lerp(ball.vz, ent.vz + (tz - ball.z) * 10.0, pull);
-      ball.afterTouchTimer = 0;
+    // Cushioned first touch for targeted pass receiver (bypasses reacquire lockout)
+    if (
+      ball.intendedReceiverRole === role &&
+      ball.receiverExpiry > 0 &&
+      dist <= POSSESSION.controlRadius + 0.35 &&
+      ball.y <= 1.15
+    ) {
+      ball.intendedReceiverRole = null;
+      ball.receiverExpiry = 0;
+      ball.ownerRole = role;
+      ball.vx = lerp(ball.vx, ent.vx, 0.78);
+      ball.vz = lerp(ball.vz, ent.vz, 0.78);
+      ball.vy = 0;
+      ent.possessLockout = 0;
+      ent.lastTouchStride = ent.stridePhase - POSSESSION.touchIntervalRad;
+      registerAttackerTouch(ball, ent, events);
+    }
+
+    if (!ball.ownerRole && ent.possessLockout <= 0 && dist <= POSSESSION.controlRadius && ball.y <= POSSESSION.maxBallHeight && relSpeed <= POSSESSION.maxRelSpeed) {
+      ball.ownerRole = role;
+      ent.lastTouchStride = ent.stridePhase - POSSESSION.touchIntervalRad;
+      registerAttackerTouch(ball, ent, events);
+    }
+
+    if (ball.ownerRole === role) {
+      const pSpeed = Math.hypot(ent.vx, ent.vz);
+      const speedRatio = clamp(pSpeed / PLAYER.sprintSpeed, 0, 1);
+      const offset = ent.dribbleStance
+        ? PLAYER.dribbleStanceHoldDist
+        : lerp(POSSESSION.baseOffset, POSSESSION.sprintOffset, speedRatio);
+
+      const dirX = pSpeed > 0.6 ? ent.vx / pSpeed : -Math.sin(ent.rotY);
+      const dirZ = pSpeed > 0.6 ? ent.vz / pSpeed : -Math.cos(ent.rotY);
+      const tx = ent.x + dirX * offset;
+      const tz = ent.z + dirZ * offset;
+
+      const strideDue = ent.stridePhase - ent.lastTouchStride >= POSSESSION.touchIntervalRad;
+      const stopped = pSpeed < 0.6;
+      if (strideDue || stopped || ent.dribbleStance) {
+        if (strideDue) ent.lastTouchStride = ent.stridePhase;
+        const spring = Math.min(1, POSSESSION.springStrength * dt);
+        const leadPush = strideDue && pSpeed > 1.0 ? 1.12 : 1.0;
+        ball.vx = lerp(ball.vx, ent.vx * leadPush + (tx - ball.x) * 8.5, spring);
+        ball.vz = lerp(ball.vz, ent.vz * leadPush + (tz - ball.z) * 8.5, spring);
+        ball.afterTouchTimer = 0;
+      }
     }
 
     const minDist = PLAYER.radius + BALL.radius;
@@ -962,7 +1144,7 @@ export function stepBall(
       ball.z += nz * overlap;
       const approach = (ent.vx - ball.vx) * nx + (ent.vz - ball.vz) * nz;
       if (approach > 0) {
-        const nudge = ent.dribbleStance ? 0.65 : BALL.bodyNudgeFactor;
+        const nudge = ball.ownerRole === role ? 0.45 : BALL.bodyNudgeFactor;
         ball.vx += nx * approach * nudge;
         ball.vz += nz * approach * nudge;
         registerAttackerTouch(ball, ent, events);
@@ -990,6 +1172,7 @@ export function stepBall(
       if (inCatchWindow) {
         gk.holdingBall = true;
         ball.heldByRole = 'gk';
+        ball.ownerRole = null;
         ball.vx = ball.vy = ball.vz = 0;
         ball.afterTouchTimer = 0;
         resetPassChain(ball);
@@ -1019,6 +1202,7 @@ export function stepBall(
         const imp = -(1 + KEEPER.parryRestitution) * vn;
         ball.vx += nx * imp;
         ball.vz += nz * imp;
+        ball.ownerRole = null;
         resetPassChain(ball);
         if (ball.shot.active && ball.shot.onTarget) {
           ball.shot.saved = true;

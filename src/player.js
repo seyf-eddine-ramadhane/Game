@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { LowPolyCharacter } from './character.js';
+import { CharacterRig } from './characterRig.js';
 import { ARENA, CALL_MARKER, COLORS, GOAL_ZONE, PLAYER, VISUALS } from './config.js';
 
 function createNameTagSprite(label, colorHex) {
@@ -103,7 +103,7 @@ function createPassPopupSprite() {
 export class Player {
   constructor(scene, { color = COLORS.p1Body, spawn = PLAYER.p1Spawn, label = 'Player' } = {}) {
     this.spawn = spawn;
-    this.character = new LowPolyCharacter(scene, color, { isKeeper: false });
+    this.character = new CharacterRig(scene, color, { isKeeper: false });
     this.mesh = this.character.root;
     this.position = this.mesh.position;
     this.velocity = new THREE.Vector3();

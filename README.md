@@ -19,6 +19,12 @@ npm run dev      # Starts Vite dev server on :5173
 ## Controls
 - **Attacker:** `WASD` Move, `Shift` / `2x Shift` Sprint / Burst, `Ctrl` Dribble Stance, `Space` Dribble Move, `Hold LMB` Charge Shot, `F + LMB` Lob, `RMB` Short Pass, `A/D` After-Touch Curve, `Q/C/X` Skill Moves, `MMB` Call for Ball, `R` Ball Cam, `Tab` Swap Role, `1-4` Quick Chat.
 - **Goalkeeper:** `WASD` Move, `Space` Dive, `E` Slide Tackle, `V` Grab/Throw, `LMB` Kick, `Q` Punch, `X` Long Throw.
+- **Debug Overlay:** Press `P` to toggle the 3D debug overlay (possession control radius, active pass target line, and right foot-contact marker).
+
+## Character Rig & Ball Physics
+- **Articulated Character Rig (`src/characterRig.js`):** Procedural humanoid hierarchy (`hips > spine > chest > neck > head`, `shoulder > elbow > hand`, `hip > knee > ankle > foot`) with distance-driven locomotion, keeper side-shuffle, and blended skill animations (`PASS`, `LOB`, `CURVE_KICK`, `TRAP`, `PARRY`, `ROLL_OUT`, `JUMP`).
+- **Stride-Synced Possession & Assisted Passing (`src/config.js`, `server/physics.js`, `src/ball.js`):** Rhythmic stride-synced dribbling keeps the ball within `1.3m` at full sprint and settles it when stopped; ground/lob passes use cone targeting, velocity lead iteration, and cushioned first-touch reception, while shots remain 100% manual.
+- **Foot-Contact Kick Timing:** Shots, passes, and lobs wait for the foot-contact swing delay (`TIMINGS`) with reach re-validation before applying ball impulse.
 
 ## Deployment (Render / Fly.io / Railway)
 A single Node process (`npm run server`) serves both the built Vite frontend (`dist/`) and WebSocket (`ws://` / `wss://`), plus `GET /health`.

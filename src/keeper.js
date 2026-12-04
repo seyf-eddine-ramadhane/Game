@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { LowPolyCharacter } from './character.js';
+import { CharacterRig } from './characterRig.js';
 import { ARENA, BALL, COLORS, GOAL, GOAL_ZONE, KEEPER, VISUALS } from './config.js';
 
 function createKeeperTag() {
@@ -31,7 +31,7 @@ function createKeeperTag() {
 export class Goalkeeper {
   constructor(scene, onSave = null) {
     this.onSave = onSave;
-    this.character = new LowPolyCharacter(scene, COLORS.gkBody, { isKeeper: true });
+    this.character = new CharacterRig(scene, COLORS.gkBody, { isKeeper: true });
     this.mesh = this.character.root;
     this.position = this.mesh.position;
     this.velocity = new THREE.Vector3();

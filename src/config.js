@@ -234,6 +234,46 @@ export const COSMETICS = {
   bootGlows: [0x45ffdf, 0xff4df0, 0xffd166],
 };
 
+export const RIG = {
+  strideLength: 1.55, // Meters per full 2-step stride cycle
+  attackerScale: 1.0, // ~1.75m
+  keeperScale: 1.04,  // ~1.82m
+  maxForwardLean: 0.28,
+  decelBackwardLean: 0.14,
+  turnBankMax: 0.26,
+  blendSpeed: 16.0,
+};
+
+export const POSSESSION = {
+  controlRadius: 1.25,
+  maxBallHeight: 0.62, // Below knee height
+  maxRelSpeed: 11.5,
+  baseOffset: 0.62,
+  sprintOffset: 1.12,
+  maxDistance: 1.3,
+  touchIntervalRad: Math.PI, // 1 touch per step (~2 per full stride)
+  springStrength: 16.0,
+  reacquireLockout: 0.25,
+};
+
+export const PASSING = {
+  coneAngleDeg: 42,
+  maxRange: 26.0,
+  minSpeed: 7.5,
+  maxSpeed: 19.5,
+  arrivalSpeed: 3.2,
+  lobFlightTimeMin: 0.55,
+  lobFlightTimeMax: 1.0,
+  receiverTagExpiryMargin: 0.45,
+};
+
+export const TIMINGS = {
+  passContactDelay: 0.075,
+  shotContactDelay: 0.115,
+  lobContactDelay: 0.095,
+  kickReachMargin: 0.35,
+};
+
 export const DEFAULT_KEYBINDS = {
   forward: 'KeyW',
   backward: 'KeyS',

@@ -546,6 +546,8 @@ export class Room {
       vx: r2(b.vx),
       vy: r2(b.vy),
       vz: r2(b.vz),
+      ownerRole: b.ownerRole,
+      intendedReceiverRole: b.intendedReceiverRole,
       passChain: { count: b.passChain.count },
       shot: b.shot,
     };

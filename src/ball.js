@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ARENA, BALL, BALL_VFX, COLORS, FEEL, GOAL, JUICE, PLAYER } from './config.js';
+import { ARENA, BALL, BALL_VFX, COLORS, FEEL, GOAL, JUICE, PLAYER, POSSESSION } from './config.js';
 
 function createBallTexture() {
   const canvas = document.createElement('canvas');
@@ -45,6 +45,7 @@ export class Ball {
     this.afterTouchTimer = 0;
     this.afterTouchOwner = null; // { cameraController, moveX }
     this.heldBy = null;
+    this.ownerPlayer = null;
 
     const geo = new THREE.SphereGeometry(BALL.radius, 28, 20);
     const mat = new THREE.MeshStandardMaterial({
@@ -227,6 +228,7 @@ export class Ball {
     this.afterTouchTimer = 0;
     this.afterTouchOwner = null;
     this.heldBy = null;
+    this.ownerPlayer = null;
     this.position.set(
       BALL.spawnPosition.x,
       BALL.spawnPosition.y,
@@ -375,10 +377,41 @@ export class Ball {
       this.velocity.z *= drag;
     }
 
-    // Player interactions: dribble stance (tight control) vs plain body nudge
+    // Player interactions: possession dribbling + body overlap
+    if (this.ownerPlayer) {
+      const od = Math.hypot(this.position.x - this.ownerPlayer.position.x, this.position.z - this.ownerPlayer.position.z);
+      if (od > POSSESSION.maxDistance || this.position.y > POSSESSION.maxBallHeight) {
+        this.ownerPlayer = null;
+      }
+    }
+
     for (const player of players) {
-      if (player.dribbleStance) {
-        this._applyDribbleStance(player, dt);
+      const dx = this.position.x - player.position.x;
+      const dz = this.position.z - player.position.z;
+      const dist = Math.hypot(dx, dz);
+      const relSpeed = Math.hypot(this.velocity.x - player.velocity.x, this.velocity.z - player.velocity.z);
+
+      if (!this.ownerPlayer && dist <= POSSESSION.controlRadius && this.position.y <= POSSESSION.maxBallHeight && relSpeed <= POSSESSION.maxRelSpeed) {
+        this.ownerPlayer = player;
+      }
+
+      if (this.ownerPlayer === player) {
+        const pSpeed = Math.hypot(player.velocity.x, player.velocity.z);
+        const speedRatio = THREE.MathUtils.clamp(pSpeed / PLAYER.sprintSpeed, 0, 1);
+        const offset = player.dribbleStance
+          ? PLAYER.dribbleStanceHoldDist
+          : THREE.MathUtils.lerp(POSSESSION.baseOffset, POSSESSION.sprintOffset, speedRatio);
+
+        const facing = player.getFacingXZ(this._facing);
+        const dirX = pSpeed > 0.6 ? player.velocity.x / pSpeed : facing.x;
+        const dirZ = pSpeed > 0.6 ? player.velocity.z / pSpeed : facing.z;
+        const tx = player.position.x + dirX * offset;
+        const tz = player.position.z + dirZ * offset;
+
+        const spring = Math.min(1, POSSESSION.springStrength * dt);
+        this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, player.velocity.x + (tx - this.position.x) * 8.5, spring);
+        this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, player.velocity.z + (tz - this.position.z) * 8.5, spring);
+        this.afterTouchTimer = 0;
       }
       this._resolvePlayerBodyCollision(player);
     }

@@ -8,7 +8,7 @@ import { soundFX } from './audio.js';
 import { Ball } from './ball.js';
 import { ThirdPersonCamera } from './camera.js';
 import { GoalCelebration } from './celebration.js';
-import { BALL, BALL_VFX, CAMERA, CELEBRATION, COLORS, COSMETICS, FEEL, GOAL_ZONE, JUICE, KEEPER, MATCH, PASS_CHAIN, PLAYER, VISUALS } from './config.js';
+import { BALL, BALL_VFX, CAMERA, CELEBRATION, COLORS, COSMETICS, FEEL, GOAL_ZONE, JUICE, KEEPER, MATCH, PASS_CHAIN, PLAYER, POSSESSION, VISUALS } from './config.js';
 import { InputManager } from './input.js';
 import { Goalkeeper } from './keeper.js';
 import { NetworkClient } from './net.js';
@@ -122,6 +122,42 @@ entities.att2.character.setCosmetics({
 });
 const ball = new Ball(scene, null, null);
 
+// Debug visual overlay (toggled with 'P'): possession radius, pass target line, foot-contact marker
+let debugEnabled = false;
+const debugGroup = new THREE.Group();
+debugGroup.visible = false;
+scene.add(debugGroup);
+
+const debugRadiusRing = new THREE.Mesh(
+  new THREE.RingGeometry(POSSESSION.controlRadius - 0.04, POSSESSION.controlRadius, 48),
+  new THREE.MeshBasicMaterial({ color: 0x00ffff, side: THREE.DoubleSide, transparent: true, opacity: 0.75 })
+);
+debugRadiusRing.rotation.x = -Math.PI / 2;
+debugGroup.add(debugRadiusRing);
+
+const debugPassPositions = new Float32Array(6);
+const debugPassGeo = new THREE.BufferGeometry();
+debugPassGeo.setAttribute('position', new THREE.BufferAttribute(debugPassPositions, 3));
+const debugPassLine = new THREE.Line(
+  debugPassGeo,
+  new THREE.LineBasicMaterial({ color: 0xffff00, transparent: true, opacity: 0.9 })
+);
+debugGroup.add(debugPassLine);
+
+const debugFootMarker = new THREE.Mesh(
+  new THREE.SphereGeometry(0.08, 8, 8),
+  new THREE.MeshBasicMaterial({ color: 0xff3366 })
+);
+debugGroup.add(debugFootMarker);
+const _debugFootPos = new THREE.Vector3();
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyP' && !e.repeat && document.activeElement?.tagName !== 'INPUT') {
+    debugEnabled = !debugEnabled;
+    debugGroup.visible = debugEnabled;
+  }
+});
+
 let lowGraphics = false;
 let graphicsQuality = 'high'; // 'low' | 'medium' | 'high'
 let reduceMotion = false;
@@ -164,6 +200,11 @@ net.onEvent = (ev) => {
   lastSnapshotEvents.push(ev);
   if (ev.type === 'kick') {
     const power = ev.power || 0.5;
+    const localRole = net.yourRole || 'att1';
+    if (ev.role && ev.role !== localRole && entities[ev.role]?.character) {
+      const anim = ev.kickType === 'ground' ? 'PASS' : ev.kickType === 'lob' ? 'LOB' : 'KICK';
+      entities[ev.role].character.triggerAction(anim, 0.34);
+    }
     soundFX.playKick(power, ev.kickType || 'driven', ev.pos || null);
     ball.triggerKickFlash(power);
     camCtrl.triggerReleaseSnap();
@@ -222,6 +263,7 @@ net.onEvent = (ev) => {
     camCtrl.addShake(FEEL.shotShakeIntensity * 1.2, 0.22, ev.pos ? { x: ev.pos.x - cam.position.x, z: ev.pos.z - cam.position.z } : null);
     if (!reduceMotion) chromaticAmount = Math.max(chromaticAmount, JUICE.chromaticMax * 0.85);
     if (ev.isCatch) entities.gk.character.triggerAction('CATCH', 0.35);
+    else entities.gk.character.triggerAction('PARRY', 0.35);
     camCtrl.triggerReleaseSnap();
     ui.showSaveBanner(`SAVE! ${ev.shooterId || 'Attacker'} is now the keeper`);
   } else if (ev.type === 'goal') {
@@ -501,13 +543,23 @@ function animate() {
   if (myEnt && serverMatchState === 'PLAYING') {
     if (p1Input.kickReleaseRatio !== null) {
       const distToBall = Math.hypot(ball.position.x - myEnt.position.x, ball.position.z - myEnt.position.z);
-      if (distToBall <= BALL.kickRange && ball.position.y >= BALL_VFX.bicycleMinHeight && myRole !== 'gk') {
+      if (myRole === 'gk' && snap?.entities?.gk?.holdingBall) {
+        myEnt.character.triggerAction('KICK', 0.36);
+      } else if (distToBall <= BALL.kickRange && ball.position.y >= BALL_VFX.bicycleMinHeight && myRole !== 'gk') {
         myEnt.character.triggerAction('BICYCLE', 0.52);
+      } else if (p1Input.lobModifier) {
+        myEnt.character.triggerAction('LOB', 0.36);
+      } else if (p1Input.kickReleaseRatio < BALL.quickTapThreshold) {
+        myEnt.character.triggerAction('PASS', 0.28);
+      } else if (Math.abs(p1Input.moveX) > 0.1) {
+        myEnt.character.triggerAction('CURVE_KICK', 0.36);
       } else {
-        myEnt.character.triggerAction('KICK', 0.34);
+        myEnt.character.triggerAction('KICK', 0.36);
       }
     } else if (p1Input.shortPassTriggered) {
       myEnt.character.triggerAction('PASS', 0.28);
+    } else if (myRole === 'gk' && p1Input.grabThrowTriggered && snap?.entities?.gk?.holdingBall) {
+      myEnt.character.triggerAction('ROLL_OUT', 0.36);
     }
   }
 
@@ -643,6 +695,7 @@ function animate() {
               isDribbling: Boolean(sb.dribbleStance),
               isSliding: (sb.slideTimer || 0) > 0,
               isDiving: (sb.diveTimer || 0) > 0,
+              isLateral: role === 'gk' && Math.abs(sb.vx || 0) > Math.abs(sb.vz || 0) * 1.15 && speed > 0.4,
               chargeRatio: role === myRole && p1Input.kickCharging ? p1Input.kickChargeRatio : 0,
               particlesEnabled: !lowGraphics,
             },
@@ -656,11 +709,15 @@ function animate() {
 
         const ba = a.ball;
         const bb = b.ball;
-        ball.position.set(
-          THREE.MathUtils.lerp(ba.x, bb.x, alpha),
-          THREE.MathUtils.lerp(ba.y, bb.y, alpha),
-          THREE.MathUtils.lerp(ba.z, bb.z, alpha)
-        );
+        if (b.entities?.gk?.holdingBall) {
+          entities.gk.character.getHandWorldPosition('right', ball.position);
+        } else {
+          ball.position.set(
+            THREE.MathUtils.lerp(ba.x, bb.x, alpha),
+            THREE.MathUtils.lerp(ba.y, bb.y, alpha),
+            THREE.MathUtils.lerp(ba.z, bb.z, alpha)
+          );
+        }
         const speedXZ = Math.hypot(bb.vx, bb.vz);
         if (speedXZ > 0.05) {
           _rollAxis.set(bb.vz, 0, -bb.vx).normalize();
@@ -757,6 +814,38 @@ function animate() {
   } else {
     linkMat.color.setHex(COLORS.accentCyan);
     linkMat.opacity = 0.32;
+  }
+
+  if (debugEnabled && myEnt) {
+    debugRadiusRing.position.set(myEnt.position.x, 0.03, myEnt.position.z);
+    if (typeof myEnt.character?.getFootWorldPosition === 'function') {
+      myEnt.character.getFootWorldPosition('right', _debugFootPos);
+      debugFootMarker.position.copy(_debugFootPos);
+      debugFootMarker.visible = true;
+    } else {
+      debugFootMarker.visible = false;
+    }
+    const targetRole =
+      snap?.ball?.intendedReceiverRole && entities[snap.ball.intendedReceiverRole]
+        ? snap.ball.intendedReceiverRole
+        : myRole === 'att1'
+        ? 'att2'
+        : myRole === 'att2'
+        ? 'att1'
+        : null;
+    if (targetRole && entities[targetRole]) {
+      const targetEnt = entities[targetRole];
+      debugPassPositions[0] = myEnt.position.x;
+      debugPassPositions[1] = myEnt.position.y + 0.25;
+      debugPassPositions[2] = myEnt.position.z;
+      debugPassPositions[3] = targetEnt.position.x;
+      debugPassPositions[4] = targetEnt.position.y + 0.25;
+      debugPassPositions[5] = targetEnt.position.z;
+      debugPassGeo.attributes.position.needsUpdate = true;
+      debugPassLine.visible = true;
+    } else {
+      debugPassLine.visible = false;
+    }
   }
 
   if (snap && snap.entities[myRole]) {
