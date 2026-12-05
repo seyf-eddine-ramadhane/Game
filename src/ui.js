@@ -119,6 +119,13 @@ export function createUI(container) {
       <div class="solo-row" id="resume-panel" style="display: none; justify-content: center; margin-bottom: 10px;">
         <button type="button" class="ui-btn" id="btn-resume">Resume Match</button>
       </div>
+      <div class="solo-row" id="reconnect-panel" style="display: none; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 10px;">
+        <div id="reconnect-status" style="font-size: 13px; color: #fbbf24;">Reconnecting to match...</div>
+        <div class="solo-row" style="justify-content: center;">
+          <button type="button" class="ui-btn" id="btn-retry-reconnect" style="display: none;">Retry</button>
+          <button type="button" class="ui-btn secondary" id="btn-return-lobby">Return to Lobby</button>
+        </div>
+      </div>
 
       <div class="menu-nav-tabs" id="menu-tabs">
         <button type="button" class="pref-btn active" data-tab="play">Play</button>
@@ -333,6 +340,10 @@ export function createUI(container) {
   const btnStart = overlay.querySelector('#btn-start');
   const resumePanel = overlay.querySelector('#resume-panel');
   const btnResume = overlay.querySelector('#btn-resume');
+  const reconnectPanel = overlay.querySelector('#reconnect-panel');
+  const reconnectStatusEl = overlay.querySelector('#reconnect-status');
+  const btnRetryReconnect = overlay.querySelector('#btn-retry-reconnect');
+  const btnReturnLobby = overlay.querySelector('#btn-return-lobby');
   const slotEls = overlay.querySelectorAll('.roster-slot');
 
   const themeBtns = overlay.querySelectorAll('.pref-btn[data-theme]');
@@ -623,6 +634,16 @@ export function createUI(container) {
     if (handlers.onResume) handlers.onResume();
   });
 
+  btnRetryReconnect.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (handlers.onRetryReconnect) handlers.onRetryReconnect();
+  });
+
+  btnReturnLobby.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (handlers.onReturnToLobby) handlers.onReturnToLobby();
+  });
+
   btnRematch.addEventListener('click', () => {
     if (handlers.onStartMatch) handlers.onStartMatch();
   });
@@ -685,31 +706,57 @@ export function createUI(container) {
     if (handlers.onSensitivityChange) handlers.onSensitivityChange(feelPrefs.sensitivity);
   });
 
-  function setRoleControls(role) {
-    const isGK = role === 'gk';
-    roleBadge.textContent = `ROLE: ${ROLE_LABELS[role] || '—'}`;
+  let currentRole = 'att1';
+  let currentGamepadMode = false;
+
+  function setRoleControls(role, isGamepad = currentGamepadMode) {
+    currentRole = role || currentRole;
+    currentGamepadMode = Boolean(isGamepad);
+    const isGK = currentRole === 'gk';
+    roleBadge.textContent = `ROLE: ${ROLE_LABELS[currentRole] || '—'}`;
     controlsHintEl.classList.remove('faded');
     if (hintFadeTimer) clearTimeout(hintFadeTimer);
     hintFadeTimer = setTimeout(() => controlsHintEl.classList.add('faded'), 10000);
 
-    controlsHintEl.innerHTML = isGK
-      ? `
-        <span><kbd>WASD</kbd> Move</span>
-        <span><kbd>Space</kbd> Dive</span>
-        <span><kbd>E</kbd> Slide</span>
-        <span><kbd>V</kbd> Grab/Throw</span>
-        <span><kbd>LMB</kbd> Kick</span>
-        <span><kbd>Tab</kbd> Swap</span>
-      `
-      : `
-        <span><kbd>WASD</kbd> Move</span>
-        <span><kbd>Shift/2x</kbd> Sprint/Burst</span>
-        <span><kbd>Ctrl</kbd> Dribble</span>
-        <span><kbd>LMB</kbd> Kick</span>
-        <span><kbd>F</kbd> Lob</span>
-        <span><kbd>RMB</kbd> Pass</span>
-        <span><kbd>MMB</kbd> Call</span>
-      `;
+    if (currentGamepadMode) {
+      controlsHintEl.innerHTML = isGK
+        ? `
+          <span><kbd>LS</kbd> Move</span>
+          <span><kbd>A/✕</kbd> Dive</span>
+          <span><kbd>D-Down</kbd> Slide</span>
+          <span><kbd>D-Up</kbd> Grab/Throw</span>
+          <span><kbd>RT</kbd> Kick</span>
+          <span><kbd>View</kbd> Swap</span>
+        `
+        : `
+          <span><kbd>LS</kbd> Move</span>
+          <span><kbd>LB</kbd> Sprint</span>
+          <span><kbd>LT</kbd> Dribble</span>
+          <span><kbd>RT</kbd> Kick</span>
+          <span><kbd>RB</kbd> Lob</span>
+          <span><kbd>X/□</kbd> Pass</span>
+          <span><kbd>B/○</kbd> Call</span>
+        `;
+    } else {
+      controlsHintEl.innerHTML = isGK
+        ? `
+          <span><kbd>WASD</kbd> Move</span>
+          <span><kbd>Space</kbd> Dive</span>
+          <span><kbd>E</kbd> Slide</span>
+          <span><kbd>V</kbd> Grab/Throw</span>
+          <span><kbd>LMB</kbd> Kick</span>
+          <span><kbd>Tab</kbd> Swap</span>
+        `
+        : `
+          <span><kbd>WASD</kbd> Move</span>
+          <span><kbd>Shift/2x</kbd> Sprint/Burst</span>
+          <span><kbd>Ctrl</kbd> Dribble</span>
+          <span><kbd>LMB</kbd> Kick</span>
+          <span><kbd>F</kbd> Lob</span>
+          <span><kbd>RMB</kbd> Pass</span>
+          <span><kbd>MMB</kbd> Call</span>
+        `;
+    }
   }
 
   setRoleControls('att1');
@@ -857,8 +904,48 @@ export function createUI(container) {
       overlay.classList.remove('hidden');
       if (handlers.onOverlayChange) handlers.onOverlayChange(true);
     },
+    showReconnectOverlay(statusText, { showRetry = false, showLobby = true } = {}) {
+      overlayTag.textContent = 'Connection Interrupted';
+      overlayTitle.textContent = 'DISCONNECTED';
+      overlayDesc.style.display = 'none';
+      resumePanel.style.display = 'none';
+      roundStats.style.display = 'none';
+      reconnectStatusEl.textContent = statusText;
+      btnRetryReconnect.style.display = showRetry ? 'inline-flex' : 'none';
+      btnReturnLobby.style.display = showLobby ? 'inline-flex' : 'none';
+      reconnectPanel.style.display = 'flex';
+      overlay.classList.remove('hidden');
+      if (handlers.onOverlayChange) handlers.onOverlayChange(true);
+    },
+    hideReconnectOverlay() {
+      reconnectPanel.style.display = 'none';
+      overlay.classList.add('hidden');
+      if (handlers.onOverlayChange) handlers.onOverlayChange(false);
+    },
+    showLobby() {
+      overlayTag.textContent = '3P Co-op Arena Football';
+      overlayTitle.textContent = 'REMATCH BOX';
+      overlayDesc.style.display = 'block';
+      resumePanel.style.display = 'none';
+      reconnectPanel.style.display = 'none';
+      roundStats.style.display = 'none';
+      connectPanel.style.display = 'flex';
+      roomPanel.style.display = 'none';
+      switchTab('play');
+      overlay.classList.remove('hidden');
+      if (handlers.onOverlayChange) handlers.onOverlayChange(true);
+    },
+    setInputDevice(isGamepad) {
+      if (Boolean(isGamepad) !== currentGamepadMode) {
+        setRoleControls(currentRole, Boolean(isGamepad));
+      }
+    },
+    toggleDebugVisible(force) {
+      debugOverlay.classList.toggle('visible', force);
+    },
     hideOverlay() {
       resumePanel.style.display = 'none';
+      reconnectPanel.style.display = 'none';
       overlay.classList.add('hidden');
       if (handlers.onOverlayChange) handlers.onOverlayChange(false);
     },

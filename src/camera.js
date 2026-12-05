@@ -25,6 +25,9 @@ export class ThirdPersonCamera {
     this._lookTarget = new THREE.Vector3();
     this._forward = new THREE.Vector3();
     this._right = new THREE.Vector3();
+    this._snapTargetYaw = null;
+    this._snapTargetPitch = null;
+    this._snapTimer = 0;
 
     if (this.usePointerLock) {
       this._onMouseMove = (e) => {
@@ -92,20 +95,28 @@ export class ThirdPersonCamera {
     return out.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).normalize();
   }
 
-  snapToBall(playerPos, ballPos) {
+  snapToBall(playerPos, ballPos, immediate = false) {
     const dx = ballPos.x - playerPos.x;
     const dz = ballPos.z - playerPos.z;
     const horizDist = Math.hypot(dx, dz);
-    if (horizDist > 0.05) {
-      this.yaw = Math.atan2(-dx, -dz);
-    }
+    const targetYaw = horizDist > 0.05 ? Math.atan2(-dx, -dz) : this.yaw;
 
     const dy = ballPos.y - CAMERA.pivotHeight;
-    this.pitch = THREE.MathUtils.clamp(
+    const targetPitch = THREE.MathUtils.clamp(
       0.18 - Math.atan2(dy, Math.max(horizDist, 1.0)) * 0.65,
       CAMERA.minPitch,
       CAMERA.maxPitch
     );
+
+    if (immediate) {
+      this.yaw = targetYaw;
+      this.pitch = targetPitch;
+      this._snapTimer = 0;
+    } else {
+      this._snapTargetYaw = targetYaw;
+      this._snapTargetPitch = targetPitch;
+      this._snapTimer = 0.28;
+    }
   }
 
   setShakeEnabled(enabled) {
@@ -150,6 +161,16 @@ export class ThirdPersonCamera {
   }
 
   update(playerPos, dt, chargeRatio = 0) {
+    if (this._snapTimer > 0 && this._snapTargetYaw !== null) {
+      this._snapTimer = Math.max(0, this._snapTimer - dt);
+      const t = 1 - Math.exp(-16 * dt);
+      let diff = this._snapTargetYaw - this.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.yaw += diff * t;
+      this.pitch = THREE.MathUtils.lerp(this.pitch, this._snapTargetPitch, t);
+    }
+
     const forward = this.getForwardXZ(this._forward);
     const right = this.getRightXZ(this._right);
 
@@ -170,17 +191,26 @@ export class ThirdPersonCamera {
       .addScaledVector(forward, -horizDist);
     this._desiredPos.y += vertOffset;
 
-    this._desiredPos.y = Math.max(this._desiredPos.y, 0.45);
+    // Analytic camera collision avoidance against glass boards & bounds (pull inward along pivot->desired ray)
     const margin = 0.45;
-    this._desiredPos.x = THREE.MathUtils.clamp(
-      this._desiredPos.x,
-      -ARENA.halfWidth + margin,
-      ARENA.halfWidth - margin
-    );
-    this._desiredPos.z = THREE.MathUtils.clamp(
-      this._desiredPos.z,
-      -ARENA.halfDepth + margin,
-      ARENA.halfDepth - margin
+    const maxX = ARENA.halfWidth - margin;
+    const maxZ = ARENA.halfDepth - margin;
+    const dx = this._desiredPos.x - this._pivot.x;
+    const dy = this._desiredPos.y - this._pivot.y;
+    const dz = this._desiredPos.z - this._pivot.z;
+    let tHit = 1.0;
+
+    if (this._desiredPos.x > maxX && dx > 0.001) tHit = Math.min(tHit, (maxX - this._pivot.x) / dx);
+    if (this._desiredPos.x < -maxX && dx < -0.001) tHit = Math.min(tHit, (-maxX - this._pivot.x) / dx);
+    if (this._desiredPos.z > maxZ && dz > 0.001) tHit = Math.min(tHit, (maxZ - this._pivot.z) / dz);
+    if (this._desiredPos.z < -maxZ && dz < -0.001) tHit = Math.min(tHit, (-maxZ - this._pivot.z) / dz);
+    if (this._desiredPos.y < 0.45 && dy < -0.001) tHit = Math.min(tHit, (0.45 - this._pivot.y) / dy);
+
+    tHit = THREE.MathUtils.clamp(tHit, 0.15, 1.0);
+    this._desiredPos.set(
+      this._pivot.x + dx * tHit,
+      Math.max(0.45, this._pivot.y + dy * tHit),
+      this._pivot.z + dz * tHit
     );
 
     const alpha = 1 - Math.exp(-CAMERA.smoothFollow * dt);

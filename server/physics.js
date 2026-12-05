@@ -84,6 +84,9 @@ export function createBallState() {
     receiverExpiry: 0,
     afterTouchTimer: 0,
     afterTouchRole: null,
+    afterTouchSteerX: 0,
+    afterTouchSteerZ: 0,
+    afterTouchDir: 0,
     lastTouchId: null,
     prevTouchId: null,
     passChain: {
@@ -373,23 +376,58 @@ export function stepAttacker(
 
     if (myBallDist <= BALL.kickRange && ball.y < 1.6 && ent.botKickCooldown <= 0 && !ball.heldByRole) {
       registerAttackerTouch(ball, ent, events);
+      const mateDist = teammate ? Math.hypot(teammate.x - ent.x, teammate.z - ent.z) : 999;
       const shouldPass =
         teammate &&
-        (ball.passChain.count < requiredPasses || (ball.z > -3.0 && Math.random() < 0.45));
+        mateDist > 2.2 &&
+        (ball.passChain.count < requiredPasses || (ball.z > -3.5 && Math.random() < 0.48));
 
       if (shouldPass) {
-        const leadX = teammate.x + teammate.vx * 0.32 + (Math.random() - 0.5) * diff.aimError * 0.7;
-        const leadZ = teammate.z + teammate.vz * 0.32 + (Math.random() - 0.5) * diff.aimError * 0.7;
+        const flightT = clamp(mateDist / 13.5, 0.2, 0.72);
+        let leadX = clamp(teammate.x + teammate.vx * flightT + (Math.random() - 0.5) * diff.aimError * 0.65, -ARENA.halfWidth + 1.2, ARENA.halfWidth - 1.2);
+        let leadZ = clamp(teammate.z + teammate.vz * flightT + (Math.random() - 0.5) * diff.aimError * 0.65, -ARENA.halfDepth + 1.5, ARENA.halfDepth - 1.5);
+
+        // Keep pass target outside semicircle GOAL_ZONE
+        const gdx = leadX - GOAL_ZONE.centerX;
+        const gdz = leadZ - GOAL_ZONE.centerZ;
+        const gDist = Math.hypot(gdx, gdz);
+        const minZone = GOAL_ZONE.radius + 0.9;
+        if (gDist < minZone && gDist > 0.01) {
+          leadX = GOAL_ZONE.centerX + (gdx / gDist) * minZone;
+          leadZ = GOAL_ZONE.centerZ + (gdz / gDist) * minZone;
+        }
+
+        // Check if keeper blocks the ground passing lane
+        let laneBlocked = false;
+        if (gk) {
+          const segX = leadX - ball.x;
+          const segZ = leadZ - ball.z;
+          const segLenSq = segX * segX + segZ * segZ;
+          if (segLenSq > 0.1) {
+            const tProj = clamp(((gk.x - ball.x) * segX + (gk.z - ball.z) * segZ) / segLenSq, 0.05, 0.95);
+            const cx = ball.x + segX * tProj;
+            const cz = ball.z + segZ * tProj;
+            laneBlocked = Math.hypot(gk.x - cx, gk.z - cz) < 1.75;
+          }
+        }
+
         const px = leadX - ball.x;
         const pz = leadZ - ball.z;
         const pLen = Math.hypot(px, pz) || 1;
-        kickBall(ball, { x: px / pLen, y: 0, z: pz / pLen }, BALL.shortPassSpeed + 1.4, 0.35, ent.role);
+        const passSpeed = clamp(pLen / flightT + 1.2, PASSING.minSpeed, PASSING.maxSpeed * 0.88);
+        const passLift = laneBlocked ? 7.2 : 0.35;
+        const kickType = laneBlocked ? 'lob' : 'ground';
+
+        kickBall(ball, { x: px / pLen, y: 0, z: pz / pLen }, laneBlocked ? passSpeed * 0.85 : passSpeed, passLift, ent.role);
+        ball.intendedReceiverRole = teammate.role;
+        ball.receiverExpiry = flightT + PASSING.receiverTagExpiryMargin;
         ball.shot.active = false;
         ball.shot.onTarget = false;
         events.push({
           type: 'kick',
-          power: 0.3,
-          kickType: 'ground',
+          role: ent.role,
+          power: laneBlocked ? 0.5 : 0.3,
+          kickType,
           pos: { x: ball.x, y: ball.y, z: ball.z },
         });
       } else {
@@ -428,6 +466,7 @@ export function stepAttacker(
         };
         events.push({
           type: 'kick',
+          role: ent.role,
           power: kickType === 'driven' ? 0.8 : 0.45,
           kickType,
           pos: { x: ball.x, y: ball.y, z: ball.z },
@@ -704,7 +743,10 @@ export function stepKeeper(gk, input, isBot, ball, events, dt, difficulty = 'pro
 
       if (shotIncoming) {
         const timeToGoal = Math.max(0.05, (KEEPER.spawn.z - ball.z) / ball.vz);
-        targetX = clamp(ball.x + ball.vx * timeToGoal, -maxLineX, maxLineX);
+        const curveRead = difficulty === 'legend' ? 0.92 : difficulty === 'pro' ? 0.65 : 0.25;
+        const curveT = Math.min(timeToGoal, ball.afterTouchTimer || 0);
+        const curveOffsetX = 0.5 * (ball.afterTouchSteerX || 0) * curveT * curveT * curveRead;
+        targetX = clamp(ball.x + ball.vx * timeToGoal + curveOffsetX, -maxLineX, maxLineX);
         const reactDelay = shotSpeed > 17 ? diff.reactionDelay * 0.72 : diff.reactionDelay;
         gk.botReactionTimer += dt;
         if (gk.botReactionTimer >= reactDelay && Math.abs(targetX - gk.x) > 1.05) {
@@ -1004,6 +1046,9 @@ export function stepBall(
   }
 
   // After-touch curve
+  ball.afterTouchSteerX = 0;
+  ball.afterTouchSteerZ = 0;
+  ball.afterTouchDir = 0;
   if (ball.afterTouchTimer > 0 && ball.afterTouchRole) {
     ball.afterTouchTimer = Math.max(0, ball.afterTouchTimer - dt);
     if (ball.y > BALL.radius + 0.02) {
@@ -1012,18 +1057,59 @@ export function stepBall(
       const steer = ownerInput ? clamp(ownerInput.moveX || 0, -1, 1) : 0;
       if (ownerEnt && Math.abs(steer) > 0.05) {
         const rgt = getRightXZ(ownerEnt.yaw);
-        ball.vx += rgt.x * steer * BALL.afterTouchAccel * dt;
-        ball.vz += rgt.z * steer * BALL.afterTouchAccel * dt;
+        const ax = rgt.x * steer * BALL.afterTouchAccel;
+        const az = rgt.z * steer * BALL.afterTouchAccel;
+        ball.vx += ax * dt;
+        ball.vz += az * dt;
+        ball.afterTouchSteerX = ax;
+        ball.afterTouchSteerZ = az;
+        ball.afterTouchDir = Math.sign(steer);
       }
     }
   }
 
   const grav = modifiers.low_gravity ? BALL.gravity * 0.55 : BALL.gravity;
-  ball.vy -= grav * dt;
-  ball.x += ball.vx * dt;
-  ball.y += ball.vy * dt;
-  ball.z += ball.vz * dt;
+  const rawStepDist = Math.hypot(ball.vx, ball.vy, ball.vz) * dt;
+  const subSteps = rawStepDist > BALL.radius * 0.85 ? Math.min(3, Math.ceil(rawStepDist / (BALL.radius * 0.85))) : 1;
+  const subDt = dt / subSteps;
+  const prevBallZ = ball.z;
+  for (let s = 0; s < subSteps; s++) {
+    ball.vy -= grav * subDt;
+    ball.x += ball.vx * subDt;
+    ball.y += ball.vy * subDt;
+    ball.z += ball.vz * subDt;
 
+    if (ball.y < BALL.radius) {
+      ball.y = BALL.radius;
+      if (ball.vy < -1.2) {
+        if (ball.vy < -2.2) {
+          events.push({
+            type: 'turf',
+            speed: Math.abs(ball.vy),
+            pos: { x: ball.x, y: ball.y, z: ball.z },
+          });
+        }
+        ball.vy = -ball.vy * BALL.groundRestitution;
+      } else {
+        ball.vy = 0;
+        ball.afterTouchTimer = 0;
+      }
+      const friction = Math.pow(BALL.groundFriction, subDt * 60);
+      ball.vx *= friction;
+      ball.vz *= friction;
+    } else {
+      const drag = Math.pow(BALL.airDrag, subDt * 60);
+      ball.vx *= drag;
+      ball.vz *= drag;
+    }
+
+    const hwSub = goalWidth / 2;
+    const gx1Sub = goalOffsetX - hwSub;
+    const gx2Sub = goalOffsetX + hwSub;
+    collideBallSegment(ball, gx1Sub, 0, GOAL.zLine, gx1Sub, GOAL.height, GOAL.zLine, GOAL.postRadius, events);
+    collideBallSegment(ball, gx2Sub, 0, GOAL.zLine, gx2Sub, GOAL.height, GOAL.zLine, GOAL.postRadius, events);
+    collideBallSegment(ball, gx1Sub, GOAL.height, GOAL.zLine, gx2Sub, GOAL.height, GOAL.zLine, GOAL.postRadius, events);
+  }
   const totalBallSpeed = Math.hypot(ball.vx, ball.vy, ball.vz);
   if (totalBallSpeed < PASS_CHAIN.idleSpeedThreshold && ball.y <= BALL.radius + 0.05) {
     if (ball.passChain.count > 0 || ball.passChain.lastAttackerRole) {
@@ -1039,30 +1125,6 @@ export function stepBall(
   // Re-check shot on-target in flight
   if (ball.shot.active) {
     ball.shot.onTarget = isShotOnTarget(ball);
-  }
-
-  if (ball.y < BALL.radius) {
-    ball.y = BALL.radius;
-    if (ball.vy < -1.2) {
-      if (ball.vy < -2.2) {
-        events.push({
-          type: 'turf',
-          speed: Math.abs(ball.vy),
-          pos: { x: ball.x, y: ball.y, z: ball.z },
-        });
-      }
-      ball.vy = -ball.vy * BALL.groundRestitution;
-    } else {
-      ball.vy = 0;
-      ball.afterTouchTimer = 0;
-    }
-    const friction = Math.pow(BALL.groundFriction, dt * 60);
-    ball.vx *= friction;
-    ball.vz *= friction;
-  } else {
-    const drag = Math.pow(BALL.airDrag, dt * 60);
-    ball.vx *= drag;
-    ball.vz *= drag;
   }
 
   if (ball.receiverExpiry > 0) {
@@ -1227,18 +1289,8 @@ export function stepBall(
     }
   }
 
-  // Goal posts & crossbar (respecting shrinking/moving goal modifiers)
-  const hw = goalWidth / 2;
-  const gx1 = goalOffsetX - hw;
-  const gx2 = goalOffsetX + hw;
-  const gh = GOAL.height;
-  const gz = GOAL.zLine;
-  const pr = GOAL.postRadius;
-  collideBallSegment(ball, gx1, 0, gz, gx1, gh, gz, pr, events);
-  collideBallSegment(ball, gx2, 0, gz, gx2, gh, gz, pr, events);
-  collideBallSegment(ball, gx1, gh, gz, gx2, gh, gz, pr, events);
-
   // Arena walls & goal detection
+  const hw = goalWidth / 2;
   const r = BALL.radius;
   const bounce = modifiers.fast_ball ? 0.9 : BALL.wallRestitution;
   const halfGoalW = hw - r;
@@ -1246,8 +1298,9 @@ export function stepBall(
   const inGoalY = ball.y < GOAL.height - r;
 
   if (ball.z < GOAL.zLine + r) {
+    const crossedLine = prevBallZ >= GOAL.zLine - r * 0.25 && ball.z < GOAL.zLine - r * 0.25;
     if (inGoalX && inGoalY) {
-      if (!ball.scored && ball.z < GOAL.zLine - r * 0.25) {
+      if (!ball.scored && (ball.z < GOAL.zLine - r * 0.25 || crossedLine)) {
         ball.scored = true;
         ball.afterTouchTimer = 0;
         const shotDist = ball.shot.shotDist || Math.hypot(ball.x, ball.z - GOAL.zLine);

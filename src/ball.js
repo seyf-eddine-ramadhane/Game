@@ -78,19 +78,43 @@ export class Ball {
     this.reset();
     scene.add(this.mesh);
 
-    // Ball white streak trail
+    // Tapered ribbon motion trail (zero per-frame allocations)
     this._trailCount = BALL_VFX.streakLength || FEEL.trailLength;
     this._trailPositions = new Float32Array(this._trailCount * 3);
-    const trailGeo = new THREE.BufferGeometry();
-    trailGeo.setAttribute('position', new THREE.BufferAttribute(this._trailPositions, 3));
-    this.trailMat = new THREE.LineBasicMaterial({
+    this._ribbonVerts = new Float32Array(this._trailCount * 2 * 3);
+    const ribbonGeo = new THREE.BufferGeometry();
+    ribbonGeo.setAttribute('position', new THREE.BufferAttribute(this._ribbonVerts, 3));
+    const indices = [];
+    for (let i = 0; i < this._trailCount - 1; i++) {
+      const a = i * 2;
+      const b = i * 2 + 1;
+      const c = (i + 1) * 2;
+      const d = (i + 1) * 2 + 1;
+      indices.push(a, b, c, b, d, c);
+    }
+    ribbonGeo.setIndex(indices);
+    this.trailMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
+      side: THREE.DoubleSide,
       transparent: true,
       opacity: 0,
+      depthWrite: false,
     });
-    this.trailLine = new THREE.Line(trailGeo, this.trailMat);
-    this.trailLine.frustumCulled = false;
-    scene.add(this.trailLine);
+    this.trailMesh = new THREE.Mesh(ribbonGeo, this.trailMat);
+    this.trailMesh.frustumCulled = false;
+    scene.add(this.trailMesh);
+
+    // Directional after-touch curve indicator arrow
+    this.curveArrowMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    this.curveArrow = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.36, 8), this.curveArrowMat);
+    this.curveArrow.visible = false;
+    scene.add(this.curveArrow);
+    this._afterTouchDir = 0;
 
     // Green diamond/bracket marker visible even when ball is far away
     const markerGeo = new THREE.RingGeometry(0.38, 0.48, 4);
@@ -171,17 +195,38 @@ export class Ball {
     const mScale = THREE.MathUtils.clamp(0.75 + dist * 0.03, 0.75, 1.9);
     this.marker.scale.setScalar(mScale);
 
-    // Speed-colored motion trail
+    // Speed-colored tapered motion trail
     const speedRatio = THREE.MathUtils.clamp(
       (speed - BALL_VFX.streakMinSpeed) / (BALL_VFX.streakMaxSpeed - BALL_VFX.streakMinSpeed),
       0,
       1
     );
-    this.trailMat.opacity = speedRatio * 0.9;
-    if (speedRatio < 0.5) {
+    this.trailMat.opacity = speedRatio * 0.78;
+    if (this._afterTouchDir !== 0) {
+      this.trailMat.color.setHex(this._afterTouchDir < 0 ? 0x38bdf8 : 0xff7b3d);
+    } else if (speedRatio < 0.5) {
       this.trailMat.color.lerpColors(this._trailColorLow, this._trailColorMid, speedRatio * 2);
     } else {
       this.trailMat.color.lerpColors(this._trailColorMid, this._trailColorHigh, (speedRatio - 0.5) * 2);
+    }
+
+    // After-touch directional curve arrow
+    if (this._afterTouchDir !== 0 && speed > 2.5) {
+      this.curveArrow.visible = true;
+      const side = this._afterTouchDir;
+      this.curveArrowMat.color.setHex(side < 0 ? 0x38bdf8 : 0xff7b3d);
+      const vx = this.velocity.x || 0;
+      const vz = this.velocity.z || -1;
+      const vLen = Math.hypot(vx, vz) || 1;
+      const rx = (-vz / vLen) * side;
+      const rz = (vx / vLen) * side;
+      this.curveArrow.position.set(this.position.x + rx * 0.52, this.position.y + 0.08, this.position.z + rz * 0.52);
+      this.curveArrow.quaternion.setFromUnitVectors(
+        this._upAxis || (this._upAxis = new THREE.Vector3(0, 1, 0)),
+        this._curveRight.set(rx, 0, rz).normalize()
+      );
+    } else {
+      this.curveArrow.visible = false;
     }
 
     // Glowing aura on fast/charged shots
@@ -199,15 +244,28 @@ export class Ball {
     }
   }
 
+  setAfterTouchDir(dir) {
+    this._afterTouchDir = dir || 0;
+  }
+
   _resetTrail() {
     if (!this._trailPositions) return;
     for (let i = 0; i < this._trailCount; i++) {
       this._trailPositions[i * 3] = this.position.x;
       this._trailPositions[i * 3 + 1] = this.position.y;
       this._trailPositions[i * 3 + 2] = this.position.z;
+      if (this._ribbonVerts) {
+        const vIdx = i * 6;
+        this._ribbonVerts[vIdx] = this.position.x;
+        this._ribbonVerts[vIdx + 1] = this.position.y;
+        this._ribbonVerts[vIdx + 2] = this.position.z;
+        this._ribbonVerts[vIdx + 3] = this.position.x;
+        this._ribbonVerts[vIdx + 4] = this.position.y;
+        this._ribbonVerts[vIdx + 5] = this.position.z;
+      }
     }
-    if (this.trailLine) {
-      this.trailLine.geometry.attributes.position.needsUpdate = true;
+    if (this.trailMesh) {
+      this.trailMesh.geometry.attributes.position.needsUpdate = true;
     }
   }
 
@@ -220,7 +278,30 @@ export class Ball {
     this._trailPositions[0] = this.position.x;
     this._trailPositions[1] = this.position.y;
     this._trailPositions[2] = this.position.z;
-    this.trailLine.geometry.attributes.position.needsUpdate = true;
+
+    if (this._ribbonVerts && this.trailMesh) {
+      for (let i = 0; i < this._trailCount; i++) {
+        const px = this._trailPositions[i * 3];
+        const py = this._trailPositions[i * 3 + 1];
+        const pz = this._trailPositions[i * 3 + 2];
+        const nextIdx = Math.min(this._trailCount - 1, i + 1);
+        const prevIdx = Math.max(0, i - 1);
+        const tx = this._trailPositions[prevIdx * 3] - this._trailPositions[nextIdx * 3];
+        const tz = this._trailPositions[prevIdx * 3 + 2] - this._trailPositions[nextIdx * 3 + 2];
+        const tLen = Math.hypot(tx, tz) || 1;
+        const rx = -tz / tLen;
+        const rz = tx / tLen;
+        const halfW = (1 - i / (this._trailCount - 1)) * 0.21;
+        const vIdx = i * 6;
+        this._ribbonVerts[vIdx] = px + rx * halfW;
+        this._ribbonVerts[vIdx + 1] = py;
+        this._ribbonVerts[vIdx + 2] = pz + rz * halfW;
+        this._ribbonVerts[vIdx + 3] = px - rx * halfW;
+        this._ribbonVerts[vIdx + 4] = py;
+        this._ribbonVerts[vIdx + 5] = pz - rz * halfW;
+      }
+      this.trailMesh.geometry.attributes.position.needsUpdate = true;
+    }
   }
 
   reset() {
@@ -619,7 +700,7 @@ export class Ball {
   dispose() {
     if (this._disposed) return;
     this._disposed = true;
-    for (const obj of [this.mesh, this.trailLine, this.marker]) {
+    for (const obj of [this.mesh, this.trailMesh, this.marker, this.flashMesh, this.auraMesh, this.curveArrow]) {
       if (!obj) continue;
       obj.traverse((child) => {
         if (child.geometry) child.geometry.dispose();

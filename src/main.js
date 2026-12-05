@@ -133,18 +133,21 @@ const inputManager = new InputManager();
 const net = new NetworkClient();
 const camCtrl = new ThirdPersonCamera(cam, renderer.domElement, { usePointerLock: true });
 
-// Thin glowing line connecting the two attackers
-const linkPositions = new Float32Array(6);
-const linkGeo = new THREE.BufferGeometry();
-linkGeo.setAttribute('position', new THREE.BufferAttribute(linkPositions, 3));
-const linkMat = new THREE.LineBasicMaterial({
+// Slim glowing cylinder beam connecting the two attackers (visible in all WebGL drivers)
+const linkGeo = new THREE.CylinderGeometry(0.042, 0.042, 1, 8, 1, true);
+const linkMat = new THREE.MeshBasicMaterial({
   color: COLORS.accentCyan,
   transparent: true,
   opacity: 0.35,
+  depthWrite: false,
 });
-const attackerLinkLine = new THREE.Line(linkGeo, linkMat);
+const attackerLinkLine = new THREE.Mesh(linkGeo, linkMat);
 attackerLinkLine.frustumCulled = false;
 scene.add(attackerLinkLine);
+const _linkA = new THREE.Vector3();
+const _linkB = new THREE.Vector3();
+const _linkDir = new THREE.Vector3();
+const _upVec = new THREE.Vector3(0, 1, 0);
 let linkPulseTimer = 0;
 
 // Entities
@@ -260,14 +263,74 @@ function lerpAngle(a, b, t) {
   return a + diff * t;
 }
 
-// Network callbacks
-net.onError = (msg) => ui.setError(msg);
+// Network callbacks & disconnect recovery
+let lastOnlineRoomCode = null;
+let reconnectTimer = null;
+let reconnectAttempt = 0;
+let isReconnecting = false;
+
+function clearReconnectTimer() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+async function attemptAutoReconnect() {
+  if (cleanedUp || net.isSolo || !lastOnlineRoomCode) return;
+  reconnectAttempt += 1;
+  if (reconnectAttempt > 3) {
+    isReconnecting = false;
+    ui.showReconnectOverlay('Unable to reconnect. The room may have closed.', { showRetry: true, showLobby: true });
+    return;
+  }
+  ui.showReconnectOverlay(`Reconnecting to room ${lastOnlineRoomCode}... (Attempt ${reconnectAttempt}/3)`, { showRetry: false, showLobby: true });
+  try {
+    await net.joinRoom(lastOnlineRoomCode, null, ui.getPlayerName(), net.reconnectToken);
+    isReconnecting = false;
+    reconnectAttempt = 0;
+    ui.hideReconnectOverlay();
+  } catch {
+    reconnectTimer = setTimeout(attemptAutoReconnect, 1500);
+  }
+}
+
+net.onError = (msg, code) => {
+  if (isReconnecting && code === 'ROOM_NOT_FOUND') {
+    clearReconnectTimer();
+    isReconnecting = false;
+    lastOnlineRoomCode = null;
+    ui.showReconnectOverlay('Room is no longer available.', { showRetry: false, showLobby: true });
+    return;
+  }
+  ui.setError(msg);
+};
+
+net.onConnectionChange = (connected) => {
+  if (connected) {
+    clearReconnectTimer();
+    if (isReconnecting) {
+      isReconnecting = false;
+      reconnectAttempt = 0;
+      ui.hideReconnectOverlay();
+    }
+  } else if (!cleanedUp && !net.isSolo && lastOnlineRoomCode && serverMatchState !== 'LOBBY') {
+    isReconnecting = true;
+    reconnectAttempt = 0;
+    clearReconnectTimer();
+    reconnectTimer = setTimeout(attemptAutoReconnect, 600);
+    ui.showReconnectOverlay(`Connection lost. Reconnecting to room ${lastOnlineRoomCode}...`, { showRetry: false, showLobby: true });
+  }
+};
 
 net.onRoomState = (msg) => {
+  if (!net.isSolo && msg.code) {
+    lastOnlineRoomCode = msg.code;
+  }
   ui.setRoomState(msg);
   const myEnt = entities[msg.yourRole];
   if (myEnt) {
-    camCtrl.snapToBall(myEnt.position, ball.position);
+    camCtrl.snapToBall(myEnt.position, ball.position, true);
   }
 };
 
@@ -367,7 +430,7 @@ net.onEvent = (ev) => {
     camCtrl.addShake(FEEL.goalShakeIntensity, 0.45);
     if (!reduceMotion) chromaticAmount = JUICE.chromaticMax;
     celebration.trigger(!lowGraphics);
-    if (replay.startGoalReplay()) {
+    if (replay.startGoalReplay(ev.replayFrames)) {
       ui.setReplayVisible(true);
     }
   }
@@ -475,6 +538,22 @@ ui.setHandlers({
       ui.showResumePrompt('Pointer lock blocked — click Resume Match');
     }
   },
+  onRetryReconnect: () => {
+    if (!lastOnlineRoomCode) return;
+    reconnectAttempt = 0;
+    isReconnecting = true;
+    clearReconnectTimer();
+    attemptAutoReconnect();
+  },
+  onReturnToLobby: () => {
+    clearReconnectTimer();
+    isReconnecting = false;
+    lastOnlineRoomCode = null;
+    net._stopWs();
+    serverMatchState = 'LOBBY';
+    ui.hideReconnectOverlay();
+    ui.showLobby?.();
+  },
   onThemeChange: (themeName) => {
     themeManager.applyTheme(themeName);
     soundFX.setMusicTheme(themeName);
@@ -522,6 +601,10 @@ camCtrl.onLockError = () => {
 inputManager.setGameplayBlocked(ui.isOverlayVisible());
 
 const onGlobalKeyDown = (e) => {
+  if (e.code === 'F3' && !e.repeat && !keybindListening) {
+    e.preventDefault();
+    ui.toggleDebugVisible();
+  }
   if (e.code === 'Backspace' && tutorial.active) {
     tutorial.stop(true);
     ui.updateTutorial(null);
@@ -553,6 +636,7 @@ const onWebglContextLost = (e) => {
     cancelAnimationFrame(rafId);
     rafId = null;
   }
+  clearReconnectTimer();
   ui.setError('Graphics context lost — waiting for GPU recovery...');
 };
 
@@ -589,6 +673,7 @@ function animate() {
   if (gpNav) ui.handleGamepadNav(gpNav);
 
   ui.setPing(net.isSolo ? 0 : net.pingMs);
+  ui.setInputDevice(inputManager.p2Connected);
 
   const kbInput = inputManager.getP1Input();
   const gpInput = inputManager.getP2Input();
@@ -879,6 +964,12 @@ function animate() {
           }
 
           const speed = Math.hypot(sb.vx || 0, sb.vz || 0);
+          let aimYawOffset = 0;
+          if (role === myRole && serverMatchState === 'PLAYING') {
+            aimYawOffset = camCtrl.yaw - ent.mesh.rotation.y;
+            while (aimYawOffset > Math.PI) aimYawOffset -= Math.PI * 2;
+            while (aimYawOffset < -Math.PI) aimYawOffset += Math.PI * 2;
+          }
           ent.character.updateAnimation(
             speed,
             {
@@ -887,11 +978,22 @@ function animate() {
               isSliding: (sb.slideTimer || 0) > 0,
               isDiving: (sb.diveTimer || 0) > 0,
               isLateral: role === 'gk' && Math.abs(sb.vx || 0) > Math.abs(sb.vz || 0) * 1.15 && speed > 0.4,
+              isHoldingBall: role === 'gk' && Boolean(sb.holdingBall),
+              aimYawOffset,
               chargeRatio: role === myRole && p1Input.kickCharging ? p1Input.kickChargeRatio : 0,
               particlesEnabled: !lowGraphics,
             },
             visDt
           );
+
+          if (role === 'gk') {
+            const diving = (sb.diveTimer || 0) > 0;
+            const elapsed = sb.diveElapsed || 0;
+            const inCatchWindow = diving && elapsed >= KEEPER.catchWindowStart && elapsed <= KEEPER.catchWindowEnd;
+            const parryOnly = diving && !inCatchWindow;
+            entities.gk.setCatchWindowState(inCatchWindow, parryOnly);
+            entities.gk.character.setGloveHighlight(inCatchWindow, parryOnly);
+          }
 
           if (ent.callSprite) {
             ent.callSprite.visible = sb.callTimer > 0;
@@ -900,6 +1002,7 @@ function animate() {
 
         const ba = a.ball;
         const bb = b.ball;
+        ball.setAfterTouchDir(bb.afterTouchDir || 0);
         if (b.entities?.gk?.holdingBall) {
           entities.gk.character.getHandWorldPosition('right', ball.position);
         } else {
@@ -989,14 +1092,19 @@ function animate() {
     }
   }
 
-  // Update glowing line between the two attackers
-  linkPositions[0] = entities.att1.position.x;
-  linkPositions[1] = entities.att1.position.y + 0.25;
-  linkPositions[2] = entities.att1.position.z;
-  linkPositions[3] = entities.att2.position.x;
-  linkPositions[4] = entities.att2.position.y + 0.25;
-  linkPositions[5] = entities.att2.position.z;
-  attackerLinkLine.geometry.attributes.position.needsUpdate = true;
+  // Update glowing beam between the two attackers
+  _linkA.set(entities.att1.position.x, entities.att1.position.y + 0.25, entities.att1.position.z);
+  _linkB.set(entities.att2.position.x, entities.att2.position.y + 0.25, entities.att2.position.z);
+  _linkDir.subVectors(_linkB, _linkA);
+  const linkDist = _linkDir.length();
+  if (linkDist > 0.05) {
+    attackerLinkLine.visible = true;
+    attackerLinkLine.position.copy(_linkA).addScaledVector(_linkDir, 0.5);
+    attackerLinkLine.scale.set(1, linkDist, 1);
+    attackerLinkLine.quaternion.setFromUnitVectors(_upVec, _linkDir.divideScalar(linkDist));
+  } else {
+    attackerLinkLine.visible = false;
+  }
 
   if (linkPulseTimer > 0) {
     linkPulseTimer = Math.max(0, linkPulseTimer - dt);
@@ -1088,6 +1196,7 @@ export function cleanupGame() {
     cancelAnimationFrame(rafId);
     rafId = null;
   }
+  clearReconnectTimer();
 
   document.removeEventListener('visibilitychange', onVisibilityChange);
   window.removeEventListener('keydown', onDebugToggleKeyDown);

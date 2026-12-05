@@ -184,12 +184,12 @@ export class CharacterRig {
       elbow.add(hand);
 
       if (isKeeper) {
-        const gloveMat = new THREE.MeshStandardMaterial({
+        this.gloveMat = this.gloveMat || new THREE.MeshStandardMaterial({
           color: 0xffffff,
           emissive: 0x2ef2d0,
           emissiveIntensity: 0.55,
         });
-        const glove = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.07, 4, 10), gloveMat);
+        const glove = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.07, 4, 10), this.gloveMat);
         hand.add(glove);
       } else {
         const handMesh = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), skinMat);
@@ -300,6 +300,20 @@ export class CharacterRig {
     return this.stridePhase;
   }
 
+  setGloveHighlight(inCatchWindow, parryOnly = false) {
+    if (!this.gloveMat) return;
+    if (inCatchWindow) {
+      this.gloveMat.emissive.setHex(0x2ef2d0);
+      this.gloveMat.emissiveIntensity = 1.65;
+    } else if (parryOnly) {
+      this.gloveMat.emissive.setHex(0xfbbf24);
+      this.gloveMat.emissiveIntensity = 0.75;
+    } else {
+      this.gloveMat.emissive.setHex(0x2ef2d0);
+      this.gloveMat.emissiveIntensity = 0.45;
+    }
+  }
+
   getFootWorldPosition(side = 'right', out = new THREE.Vector3()) {
     const leg = side === 'left' ? this.leftLeg : this.rightLeg;
     this.root.updateMatrixWorld(true);
@@ -377,6 +391,8 @@ export class CharacterRig {
       isSliding = false,
       isDiving = false,
       isLateral = false,
+      isHoldingBall = false,
+      aimYawOffset = 0,
       chargeRatio = 0,
       particlesEnabled = true,
     } = {},
@@ -471,6 +487,19 @@ export class CharacterRig {
         lKneeX = -0.1;
         rKneeX = -0.1;
       }
+      if (Math.abs(aimYawOffset) > 0.01) {
+        const clampedAim = Math.max(-0.55, Math.min(0.55, aimYawOffset));
+        spineRotY += clampedAim * 0.35;
+        headRotY += clampedAim * 0.65;
+      }
+      if (isHoldingBall) {
+        lShX = -0.95;
+        rShX = -0.95;
+        lElbX = -0.95;
+        rElbX = -0.95;
+        lShZ = -0.22;
+        rShZ = 0.22;
+      }
     } else if (this.state === 'RUN' || this.state === 'SPRINT' || this.state === 'DRIBBLE') {
       if (this.isKeeper && isLateral) {
         // Keeper lateral side-shuffle
@@ -515,6 +544,19 @@ export class CharacterRig {
         spineRotY = s * 0.18 * speedNorm;
         headRotX = -spineRotX * 0.7; // Stabilize head
         hipsY = this._baseHipsY - 0.04 + Math.abs(c) * 0.065 * speedNorm;
+      }
+      if (Math.abs(aimYawOffset) > 0.01) {
+        const clampedAim = Math.max(-0.55, Math.min(0.55, aimYawOffset));
+        spineRotY += clampedAim * 0.35;
+        headRotY += clampedAim * 0.65;
+      }
+      if (isHoldingBall) {
+        lShX = -0.95;
+        rShX = -0.95;
+        lElbX = -0.95;
+        rElbX = -0.95;
+        lShZ = -0.22;
+        rShZ = 0.22;
       }
     } else if (this.state === 'WINDUP') {
       const c = Math.min(1, chargeRatio);

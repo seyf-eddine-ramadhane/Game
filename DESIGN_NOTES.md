@@ -41,38 +41,23 @@
 
 ---
 
-## (c) 15 Most Noticeable Weaknesses (Ranked by Player Impact)
+## (c) Status of the 15 Documented Weaknesses
 
-1. **Client Prediction vs. Server Reconciliation Uses Position Lerp Only (No Input Replay)** — *Netcode / Game Feel*
-   - `src/main.js` reconciles by lerping `position` toward `snap.entities[myRole]` without replaying unacknowledged `inputSeq` inputs. Under >80ms ping, sprinting or diving feels slightly mushy or snaps back after `2.0m` error.
-2. **No Gamepad Support in Online Client Loop** — *UX / Controls*
-   - `src/main.js` only calls `inputManager.getP1Input()` and never reads `getP2Input()`, so a player wanting to play online with an Xbox/PlayStation controller cannot use it.
-3. **Bot Teammate Passing Can Feel Telegraphed & Doesn't Lead Sprinting Targets Well** — *Bots*
-   - In `server/physics.js`, the bot attacker passes with `teammate.x + teammate.vx * 0.25`, ignores whether the keeper is blocking the lane, and occasionally kicks into the goal-zone edge when positioned near `z = -9`.
-4. **Bot Goalkeeper Predicts Only Linear X (Ignores After-Touch Curve)** — *Bots*
-   - `stepKeeper` predicts `xPred` linearly at `botReactionDelay`; while beatable, the bot doesn't adjust laterally once a shot curves mid-air, making curved shots almost guaranteed goals against the bot.
-5. **No Visual Indicator for Keeper Catch Timing Window** — *Game Feel / UX*
-   - Catching requires colliding during `[catchWindowStart, catchWindowEnd]` (`0.05s–0.28s`), but there is no visual cue (e.g., glove flash or dive-ring pulse) showing the player when the catch window is active vs. parry-only.
-6. **Pointer Lock Escapes Open the Pause Overlay Without Letting Player Re-Lock on Canvas Click** — *UX*
-   - Pressing `Esc` shows `CLICK TO RESUME`, and clicking anywhere on the overlay *except* `#overlay-card` doesn't resume because `btnStart` is the only resume trigger, which confuses players used to clicking the viewport.
-7. **Goal Celebration Replay Records Local Predicted/Interpolated Transforms Instead of Server Buffer** — *Netcode / Visuals*
-   - During `GOAL_FREEZE`, `replayFrames` plays back locally recorded frames, which can have slight interpolation stutter or miss the exact frame the ball crossed the line if a snapshot arrived late.
-8. **Attacker-to-Attacker Link Line Is a 1px WebGL Line** — *Visuals*
-   - `THREE.LineBasicMaterial` (`linewidth` is clamped to `1px` in WebGL on Windows/ANGLE), so the glowing line between attackers is very thin and hard to notice during fast play compared to a slim ribbon/cylinder beam.
-9. **Ball Trail & Sprint Shoe Trail Use 1px `THREE.Line` Instead of Tapered Ribbons** — *Visuals*
-   - For the same WebGL `1px` line limitation, the white ball streak and neon shoe trail lack thickness and taper, reducing the sense of speed on powerful shots.
-10. **Low-Poly Character Missing Procedural Arm/Head Aiming & Ball-Hold Pose** — *Visuals / Animation*
-    - When the keeper holds the ball (`holdingBall = true`), the ball floats at `0.72m` in front without the keeper raising arms/gloves to cradle it; attackers also don't turn their torso/head toward the crosshair aim.
-11. **Web Audio SFX Lack Ambient Stadium Hum, Crowd Reaction, and Grass/Glass Impacts** — *Audio*
-    - `src/audio.js` covers kick, post, save, goal, pass, no-goal, countdown, and chat, but silent board/glass bounces and no subtle crowd/ambient bed make rallies feel quiet between kicks.
-12. **No Visual Feedback on After-Touch Curve Direction** — *Game Feel*
-    - Holding `A` or `D` after a kick curves the ball, but there's no spin-arrow, curve arc preview, or ball glow color shift to confirm after-touch is actively bending the shot.
-13. **HUD Density in Bottom-Left & Top-Right Corners** — *UX*
-    - With `statsHud`, `debugOverlay`, `controlsHint`, `stamina`, `roomBadge`, `roleBadge`, and `passChainPill` all visible simultaneously, smaller laptop screens (`1280×720`) can feel crowded; `debugOverlay` should be toggleable (`F3` or button).
-14. **Opposite-End Visual Goal Frame (+Z) Can Confuse New Players** — *Visuals / UX*
-    - Having an orange decorative goal frame behind the `+Z` glass (added for visual symmetry) can momentarily mislead a player into thinking they can score at both ends.
-15. **No Reconnect / In-Match Disconnect Recovery UI** — *Netcode / UX*
-    - If the WebSocket drops mid-match (`ws.onclose`), `roomBadge` simply stops updating and the player is stuck in the scene without a "Disconnected — Reconnect" prompt.
+1. **Client Prediction vs. Server Reconciliation Uses Input Replay (`src/main.js`)** — *Resolved*: Unacknowledged inputs (`pendingInputs` with `yaw`, movement, sprint/burst, slide/dive) are replayed on top of authoritative `snap.entities[myRole]` state.
+2. **Gamepad Support in Online Client Loop (`src/input.js`, `src/main.js`)** — *Resolved*: `getP2Input()` is polled and merged cleanly with keyboard/mouse input (`mergeInputs`) plus right-stick camera look.
+3. **Bot Teammate Passing (`server/physics.js`)** — *Resolved*: Bot attackers lead sprinting teammates by dynamic flight time, clamp targets outside `GOAL_ZONE`, and lob over keeper-obstructed passing lanes.
+4. **Bot Goalkeeper Curved-Shot Prediction (`server/physics.js`)** — *Resolved*: `stepKeeper` anticipates `ball.afterTouchSteerX` scaled by difficulty (`rookie: 0.25`, `pro: 0.65`, `legend: 0.92`).
+5. **Keeper Catch Timing Indicator (`src/keeper.js`, `src/characterRig.js`, `src/main.js`)** — *Resolved*: Cyan catch-ring + glove emissive flash during `[catchWindowStart, catchWindowEnd]` vs. amber parry-only indicator.
+6. **Pointer-Lock Resume UX (`src/ui.js`, `src/camera.js`, `src/main.js`)** — *Resolved*: Dedicated `#btn-resume` + overlay backdrop click restores pointer lock in-place without restarting the match.
+7. **Goal Celebration Replay Accuracy (`server/room.js`, `src/replay.js`, `src/main.js`)** — *Resolved*: `server/room.js` records a 30Hz authoritative `_replayBuffer` (~3s) and attaches `ev.replayFrames` to `goal` events for `ReplayManager.startGoalReplay()`.
+8. **Attacker-to-Attacker Link Beam (`src/main.js`)** — *Resolved*: Replaced 1px `THREE.Line` with a reusable cylinder beam mesh (`CylinderGeometry`) oriented between `att1` and `att2`.
+9. **Ball Tapered Ribbon Trail (`src/ball.js`)** — *Resolved*: Replaced 1px `THREE.Line` ball streak with a pre-allocated tapered triangle-strip ribbon mesh (`trailMesh`); sprint shoe puffs remain particle-based.
+10. **Character Procedural Posing (`src/characterRig.js`, `src/main.js`)** — *Resolved*: Added torso/head aim look-at (`aimYawOffset`) and keeper ball-cradling arm pose (`isHoldingBall`).
+11. **Ambient Stadium Audio (`src/audio.js`)** — *Resolved*: Filtered crowd noise bed, tension swells, near-miss groans, save/goal crowd reactions, turf/glass/post impacts, and adaptive music layers.
+12. **After-Touch Curve Feedback (`src/ball.js`, `server/physics.js`, `server/room.js`, `src/main.js`)** — *Resolved*: Directional curve arrow (`curveArrow`) and trail tint driven by `afterTouchDir`.
+13. **HUD Density & Responsiveness (`src/ui.js`, `src/style.css`, `src/main.js`)** — *Resolved*: `debugOverlay` hidden by default and toggleable via `F3`; contextual keyboard/gamepad hints; `@media (max-width: 1366px)` scaling for `1280×720`.
+14. **Opposite-End Decorative Goal (`src/arena.js`)** — *Resolved*: Dimmed `+Z` backdrop frame placed behind the `+Z` glass so only the `-Z` goal reads as playable.
+15. **Reconnect & In-Match Disconnect Recovery UI (`src/ui.js`, `src/main.js`, `src/net.js`)** — *Resolved*: Auto-reconnect overlay (3 attempts) using `reconnectToken` with manual Retry and Return to Lobby actions.
 
 ---
 

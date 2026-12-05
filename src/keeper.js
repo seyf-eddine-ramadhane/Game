@@ -73,8 +73,42 @@ export class Goalkeeper {
     this._right = new THREE.Vector3();
     this._facing = new THREE.Vector3();
 
+    // Catch-window visual indicator ring (cyan during catch window, amber on parry-only)
+    this.catchRingMat = new THREE.MeshBasicMaterial({
+      color: 0x2ef2d0,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    });
+    this.catchRing = new THREE.Mesh(
+      new THREE.RingGeometry(KEEPER.radius * 1.12, KEEPER.radius * 1.48, 28),
+      this.catchRingMat
+    );
+    this.catchRing.rotation.x = -Math.PI / 2;
+    this.catchRing.position.y = 0.04;
+    this.catchRing.visible = false;
+    this.mesh.add(this.catchRing);
+
     this.reset();
     scene.add(this.mesh);
+  }
+
+  setCatchWindowState(inCatchWindow, parryOnly = false) {
+    if (inCatchWindow) {
+      this.catchRing.visible = true;
+      this.catchRingMat.color.setHex(0x2ef2d0);
+      this.catchRingMat.opacity = 0.9;
+      const pulse = 1.08 + Math.sin(performance.now() * 0.025) * 0.08;
+      this.catchRing.scale.setScalar(pulse);
+    } else if (parryOnly) {
+      this.catchRing.visible = true;
+      this.catchRingMat.color.setHex(0xfbbf24);
+      this.catchRingMat.opacity = 0.42;
+      this.catchRing.scale.setScalar(1.0);
+    } else {
+      this.catchRing.visible = false;
+    }
   }
 
   updateNameTag(cameraPos, visible = true) {
@@ -113,6 +147,7 @@ export class Goalkeeper {
     this.regrabLockTimer = 0;
     this.botReactionTimer = 0;
     this.botHoldTimer = 0;
+    if (this.catchRing) this.catchRing.visible = false;
   }
 
   getFacingXZ(out = new THREE.Vector3()) {

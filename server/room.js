@@ -50,6 +50,7 @@ export class Room {
     this.freezeBanner = '';
 
     this._pendingEvents = [];
+    this._replayBuffer = [];
     this._tickCount = 0;
     this._interval = setInterval(() => this.tick(1 / 60), 1000 / 60);
   }
@@ -351,6 +352,19 @@ export class Room {
         resolveAttackerVsAttacker(this.entities.att1, this.entities.att2);
         stepBall(this.ball, this.entities, this.inputs, events, dt, reqPasses, this.modifiers, goalWidth, goalOffsetX);
 
+        if (this._tickCount % 2 === 0) {
+          this._replayBuffer.push({
+            t: r2(this.elapsedSimTime),
+            b: [r2(this.ball.x), r2(this.ball.y), r2(this.ball.z)],
+            e: {
+              att1: [r2(this.entities.att1.x), r2(this.entities.att1.y), r2(this.entities.att1.z), r2(this.entities.att1.rotY)],
+              att2: [r2(this.entities.att2.x), r2(this.entities.att2.y), r2(this.entities.att2.z), r2(this.entities.att2.rotY)],
+              gk: [r2(this.entities.gk.x), r2(this.entities.gk.y), r2(this.entities.gk.z), r2(this.entities.gk.rotY)],
+            },
+          });
+          if (this._replayBuffer.length > 90) this._replayBuffer.shift();
+        }
+
         for (const role of ROLES) {
           if (this.inputs[role]) {
             this.inputs[role].burstTriggered = false;
@@ -369,7 +383,7 @@ export class Room {
             if (ev.count > this.bestPassChain) {
               this.bestPassChain = ev.count;
             }
-          } else if (ev.type === 'save') {
+          } else if (ev.type === 'save' && this.matchState === 'PLAYING') {
             this.saves += 1;
             const gkStats = this._ensureStats(ev.keeperId || this.entities.gk.playerId);
             gkStats.saves += 1;
@@ -378,11 +392,12 @@ export class Room {
             this.pendingSaveRotation = ev.shooterRole;
             this.matchState = 'SAVE_FREEZE';
             this.freezeTimer = MATCH.saveFreezeSeconds;
-          } else if (ev.type === 'no_goal') {
+          } else if (ev.type === 'no_goal' && this.matchState === 'PLAYING') {
             this.freezeBanner = 'NO GOAL - pass to your teammate first';
             this.matchState = 'NO_GOAL_FREEZE';
             this.freezeTimer = PASS_CHAIN.noGoalFreezeSeconds;
-          } else if (ev.type === 'goal') {
+          } else if (ev.type === 'goal' && this.matchState === 'PLAYING') {
+            ev.replayFrames = this._replayBuffer.slice();
             const modeCfg = GAME_MODES[this.gameMode] || GAME_MODES.classic;
             let points = this.modifiers.golden_ball ? 2 : 1;
             const comboActive = PASS_CHAIN.comboEnabled || this.gameMode === 'skills';
@@ -531,6 +546,7 @@ export class Room {
           ? {
               holdingBall: e.holdingBall,
               diveTimer: r2(e.diveTimer),
+              diveElapsed: r2(e.diveElapsed),
               diveCooldown: r2(e.diveCooldown),
               slideTimer: r2(e.slideTimer),
             }
@@ -548,6 +564,7 @@ export class Room {
       vz: r2(b.vz),
       ownerRole: b.ownerRole,
       intendedReceiverRole: b.intendedReceiverRole,
+      afterTouchDir: b.afterTouchDir || 0,
       passChain: { count: b.passChain.count },
       shot: b.shot,
     };

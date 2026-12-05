@@ -717,8 +717,9 @@ canvas {
   font-weight: 700;
 }
 
-/* Debug overlay */
+/* Debug overlay (hidden by default, toggle with F3) */
 .debug-overlay {
+  display: none;
   position: fixed;
   bottom: 16px;
   right: 16px;
@@ -732,6 +733,9 @@ canvas {
   color: #bfeef0;
   pointer-events: none;
   z-index: 3;
+}
+.debug-overlay.visible {
+  display: block;
 }
 
 /* Save banner variant */
@@ -1233,6 +1237,15 @@ body.large-hud .stamina-ring-wrap { transform: scale(1.2); }
 body.colorblind .hud-score,
 body.colorblind .stamina-ring-label { color: #60a5fa; }
 body.colorblind .pass-chain-pill.unlocked { color: #60a5fa; border-color: #60a5fa; }
+
+@media (max-width: 1366px), (max-height: 760px) {
+  .hud-top { top: 10px; padding: 6px 14px; }
+  .pass-chain-pill { top: 62px; font-size: 11px; padding: 4px 12px; }
+  .hud-controls { font-size: 10px; padding: 6px 10px; max-width: 48vw; }
+  .stats-hud { font-size: 11px; padding: 6px 10px; }
+  .stamina-ring-wrap { transform: scale(0.88); transform-origin: bottom right; }
+  .quick-chat-feed { bottom: 68px; font-size: 11px; }
+}
 
 @media (max-width: 900px) {
   .stats-hud, .debug-overlay { display: none; }

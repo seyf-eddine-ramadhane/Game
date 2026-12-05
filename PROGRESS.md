@@ -55,3 +55,10 @@
   3. Server-side replay frame buffer so goal replays are 100% deterministic across all clients.
   4. Online matchmaking queue / public room browser.
   5. Gamepad support in online `src/main.js` alongside keyboard + mouse.
+
+
+## Gameplay & UX Audit Fixes
+- **Physics & AI (`server/physics.js`, `server/room.js`):** Added sub-stepped ball collision & goal-line crossing detection to prevent fast-shot tunneling; improved bot attacker passing (flight-time lead, `GOAL_ZONE` clamping, lob over keeper-blocked lanes) and bot keeper curved-shot prediction (`afterTouchSteerX` scaled by difficulty).
+- **Camera (`src/camera.js`):** Smoothed `snapToBall` interpolation and added analytic board-boundary collision avoidance (zero allocations).
+- **Visuals & Character Posing (`src/ball.js`, `src/keeper.js`, `src/characterRig.js`, `src/arena.js`, `src/main.js`):** Upgraded ball trail to a tapered triangle-strip ribbon, added after-touch directional curve arrow (`curveArrow`), replaced 1px attacker link line with a cylinder beam, added keeper catch-window ring & glove highlight, added torso/head aim look-at and keeper ball-cradling pose, dimmed the `+Z` decorative goal backdrop, and wired server-recorded `replayFrames` into `ReplayManager`.
+- **HUD & Reconnect UX (`src/ui.js`, `src/style.css`, `src/main.js`):** Made `debugOverlay` hidden by default (`F3` toggle), added gamepad-aware contextual control hints, added `1366×768` / `1280×720` responsive HUD rules, and added an in-match disconnect/auto-reconnect recovery overlay.

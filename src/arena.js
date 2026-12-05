@@ -506,8 +506,13 @@ export function createArena(scene) {
   const activeGoal = createGoalFrameAndNet(GOAL.zLine, COLORS.accentCyan, false);
   arenaGroup.add(activeGoal.goalGroup);
 
-  // Opposite decorative net (+Z): Orange net
-  const backGoal = createGoalFrameAndNet(ARENA.halfDepth + 0.06, COLORS.accentOrange, true);
+  // Opposite decorative backdrop frame (+Z): dimmed behind glass so only -Z reads as playable goal
+  const backGoal = createGoalFrameAndNet(ARENA.halfDepth + 0.55, 0x475569, true);
+  backGoal.postMat.color.setHex(0x334155);
+  backGoal.postMat.emissive.setHex(0x000000);
+  backGoal.postMat.emissiveIntensity = 0;
+  backGoal.netMat.opacity = 0.12;
+  backGoal.netMat.emissiveIntensity = 0.04;
   arenaGroup.add(backGoal.goalGroup);
 
   const { crowdMesh, crowdBase, updateJumbotron } = createStadiumRing(arenaGroup);

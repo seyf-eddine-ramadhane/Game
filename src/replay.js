@@ -43,20 +43,36 @@ export class ReplayManager {
     this.frames = [];
   }
 
-  startGoalReplay() {
-    if (this.frames.length < 2) return false;
-    const baseT = this.frames[0].t;
-    this.playbackFrames = this.frames.map((f) => ({
-      t: f.t - baseT,
-      ballPos: f.ballPos.clone(),
-      ballQuat: f.ballQuat.clone(),
-      att1Pos: f.att1Pos.clone(),
-      att1RotY: f.att1RotY,
-      att2Pos: f.att2Pos.clone(),
-      att2RotY: f.att2RotY,
-      gkPos: f.gkPos.clone(),
-      gkRotY: f.gkRotY,
-    }));
+  startGoalReplay(serverFrames = null) {
+    if (Array.isArray(serverFrames) && serverFrames.length >= 2) {
+      const baseT = serverFrames[0].t;
+      const q = new THREE.Quaternion();
+      this.playbackFrames = serverFrames.map((f) => ({
+        t: (f.t - baseT) * 1000,
+        ballPos: new THREE.Vector3(f.b[0], f.b[1], f.b[2]),
+        ballQuat: q.clone(),
+        att1Pos: new THREE.Vector3(f.e.att1[0], f.e.att1[1], f.e.att1[2]),
+        att1RotY: f.e.att1[3],
+        att2Pos: new THREE.Vector3(f.e.att2[0], f.e.att2[1], f.e.att2[2]),
+        att2RotY: f.e.att2[3],
+        gkPos: new THREE.Vector3(f.e.gk[0], f.e.gk[1], f.e.gk[2]),
+        gkRotY: f.e.gk[3],
+      }));
+    } else {
+      if (this.frames.length < 2) return false;
+      const baseT = this.frames[0].t;
+      this.playbackFrames = this.frames.map((f) => ({
+        t: f.t - baseT,
+        ballPos: f.ballPos.clone(),
+        ballQuat: f.ballQuat.clone(),
+        att1Pos: f.att1Pos.clone(),
+        att1RotY: f.att1RotY,
+        att2Pos: f.att2Pos.clone(),
+        att2RotY: f.att2RotY,
+        gkPos: f.gkPos.clone(),
+        gkRotY: f.gkRotY,
+      }));
+    }
     this.bestGoalFrames = this.playbackFrames;
     this.durationMs = this.playbackFrames[this.playbackFrames.length - 1].t;
     this.cursorMs = 0;
