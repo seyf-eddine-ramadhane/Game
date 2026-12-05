@@ -121,12 +121,26 @@ wss.on('connection', (ws, req) => {
       return;
     }
 
+    if (msg.type === 'join_spectator') {
+      const code = String(msg.code || '').trim().toUpperCase();
+      const room = rooms.get(code);
+      if (!room) {
+        ws.send(JSON.stringify({ type: 'error', code: 'ROOM_NOT_FOUND', message: `Room "${code}" not found.` }));
+        return;
+      }
+      if (currentRoom && currentClient) currentRoom.removeClient(currentClient);
+      currentRoom = room;
+      currentClient = room.addSpectator(ws, clientId, msg.playerName);
+      return;
+    }
+
     if (msg.type === 'ping') {
       ws.send(JSON.stringify({ type: 'pong', t: msg.t }));
       return;
     }
 
     if (!currentRoom || !currentClient) return;
+    if (currentClient.isSpectator) return;
 
     if (msg.type === 'input') {
       currentRoom.handleInput(currentClient, msg.payload || {});
@@ -134,6 +148,8 @@ wss.on('connection', (ws, req) => {
       currentRoom.swapRole(currentClient, msg.targetRole || null);
     } else if (msg.type === 'toggle_ready') {
       currentRoom.toggleReady(currentClient);
+    } else if (msg.type === 'set_cosmetics') {
+      currentRoom.setCosmetics(currentClient, msg.cosmetics || {});
     } else if (msg.type === 'set_mode') {
       currentRoom.setGameMode(msg.mode);
     } else if (msg.type === 'set_modifiers') {

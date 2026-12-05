@@ -1,4 +1,4 @@
-import { GAME_MODES, GOAL, MATCH, PASS_CHAIN } from '../src/config.js';
+import { COSMETICS, GAME_MODES, GOAL, MATCH, PASS_CHAIN } from '../src/config.js';
 import {
   createBallState,
   createEntityState,
@@ -19,6 +19,12 @@ export class Room {
     this.onEmpty = onEmpty;
 
     this.slots = { att1: null, att2: null, gk: null };
+    this.spectators = new Set();
+    this.cosmetics = {
+      att1: { kitPattern: 'solid', headStyle: 'spiky', bootGlow: COSMETICS.bootGlows[0] },
+      att2: { kitPattern: 'sash', headStyle: 'mohawk', bootGlow: COSMETICS.bootGlows[1] },
+      gk: { kitPattern: 'solid', headStyle: 'helmet', bootGlow: COSMETICS.bootGlows[2] },
+    };
     this.reservedTokens = new Map(); // token -> { role, playerId, timer }
     this.inputs = { att1: null, att2: null, gk: null };
     this.playerStats = new Map(); // playerId -> { playerId, goals, saves, assists }
@@ -177,8 +183,70 @@ export class Room {
     this.broadcastRoomState();
   }
 
+  addSpectator(ws, clientId, playerName = null) {
+    const cleanName = String(playerName || '').trim().slice(0, 16);
+    const spec = {
+      ws,
+      id: clientId,
+      playerId: cleanName || `Spectator ${clientId.slice(0, 4)}`,
+      role: 'spectator',
+      isSpectator: true,
+    };
+    this.spectators.add(spec);
+    if (ws && ws.readyState === 1) {
+      ws.send(
+        JSON.stringify({
+          type: 'room_state',
+          code: this.code,
+          yourRole: 'spectator',
+          yourPlayerId: spec.playerId,
+          isSpectator: true,
+          roster: {
+            att1: this.slots.att1 ? 'human' : 'bot',
+            att2: this.slots.att2 ? 'human' : 'bot',
+            gk: this.slots.gk ? 'human' : 'bot',
+          },
+          names: {
+            att1: this.entities.att1.playerId,
+            att2: this.entities.att2.playerId,
+            gk: this.entities.gk.playerId,
+          },
+          ready: {
+            att1: this.slots.att1 ? this.slots.att1.ready : true,
+            att2: this.slots.att2 ? this.slots.att2.ready : true,
+            gk: this.slots.gk ? this.slots.gk.ready : true,
+          },
+          cosmetics: this.cosmetics,
+          matchState: this.matchState,
+        })
+      );
+    }
+    return spec;
+  }
+
+  setCosmetics(client, raw = {}) {
+    if (!client || client.isSpectator || !ROLES.includes(client.role)) return;
+    const cur = this.cosmetics[client.role] || {};
+    const next = { ...cur };
+    if (raw.kitPattern && COSMETICS.kitPatterns.includes(raw.kitPattern)) {
+      next.kitPattern = raw.kitPattern;
+    }
+    if (raw.headStyle && COSMETICS.headStyles.includes(raw.headStyle)) {
+      next.headStyle = raw.headStyle;
+    }
+    if (raw.bootGlow !== undefined && COSMETICS.bootGlows.includes(Number(raw.bootGlow))) {
+      next.bootGlow = Number(raw.bootGlow);
+    }
+    this.cosmetics[client.role] = next;
+    this.broadcastRoomState();
+  }
+
   removeClient(client) {
     if (!client) return;
+    if (client.isSpectator) {
+      this.spectators.delete(client);
+      return;
+    }
     if (this.slots[client.role] === client) {
       this.slots[client.role] = null;
       this.inputs[client.role] = null;
@@ -568,6 +636,25 @@ export class Room {
             roster,
             names,
             ready,
+            cosmetics: this.cosmetics,
+            matchState: this.matchState,
+          })
+        );
+      }
+    }
+    for (const spec of this.spectators) {
+      if (spec.ws && spec.ws.readyState === 1) {
+        spec.ws.send(
+          JSON.stringify({
+            type: 'room_state',
+            code: this.code,
+            yourRole: 'spectator',
+            yourPlayerId: spec.playerId,
+            isSpectator: true,
+            roster,
+            names,
+            ready,
+            cosmetics: this.cosmetics,
             matchState: this.matchState,
           })
         );
@@ -648,6 +735,7 @@ export class Room {
       stats: this.getStatsSnapshot(),
       entities: compactEntities,
       ball: compactBall,
+      cosmetics: this.cosmetics,
       events,
     });
 
@@ -656,6 +744,11 @@ export class Room {
       const client = this.slots[role];
       if (client && client.ws.readyState === 1) {
         client.ws.send(payload);
+      }
+    }
+    for (const spec of this.spectators) {
+      if (spec.ws && spec.ws.readyState === 1) {
+        spec.ws.send(payload);
       }
     }
   }
@@ -670,6 +763,11 @@ export class Room {
       const client = this.slots[r];
       if (client && client.ws.readyState === 1) {
         client.ws.send(payload);
+      }
+    }
+    for (const spec of this.spectators) {
+      if (spec.ws && spec.ws.readyState === 1) {
+        spec.ws.send(payload);
       }
     }
   }

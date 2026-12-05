@@ -630,6 +630,45 @@ class AudioEngine {
     osc.stop(now + 0.065);
   }
 
+  playDive() {
+    const ctx = this._ensureCtx();
+    if (!ctx) return;
+    const nowMs = performance.now();
+    if (this._lastDiveMs && nowMs - this._lastDiveMs < 240) return;
+    this._lastDiveMs = nowMs;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(520, now);
+    filter.frequency.exponentialRampToValueAtTime(190, now + 0.22);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.18, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    src.connect(filter).connect(gain).connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.25);
+  }
+
+  playLanding() {
+    const ctx = this._ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(105, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.09);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.16, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    osc.connect(gain).connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.11);
+  }
+
   dispose() {
     if (this._disposed) return;
     this._disposed = true;

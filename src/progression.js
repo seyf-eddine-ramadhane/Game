@@ -26,6 +26,11 @@ export class ProgressionManager {
         kits: ['stripes', 'chevron'],
         boots: [0x45ffdf],
       },
+      equipped: {
+        kitPattern: 'stripes',
+        headStyle: 'spiky',
+        bootGlow: 0x45ffdf,
+      },
       dailyDate: today,
       dailyProgress: { passes: 0, goals: 0, saves: 0 },
     };
@@ -101,6 +106,26 @@ export class ProgressionManager {
     this.data.dailyProgress.saves += 1;
     if (this.data.dailyProgress.saves >= 3) this.unlockAchievement('Brick Wall (3 Saves)');
     this.addXp(30);
+  }
+
+  getEquippedCosmetics() {
+    return { ...(this.data.equipped || { kitPattern: 'stripes', headStyle: 'spiky', bootGlow: 0x45ffdf }) };
+  }
+
+  setEquippedCosmetics(partial) {
+    const cur = this.getEquippedCosmetics();
+    if (partial.kitPattern && (this.data.unlocks.kits.includes(partial.kitPattern) || partial.kitPattern === 'solid')) {
+      cur.kitPattern = partial.kitPattern;
+    }
+    if (partial.headStyle) {
+      cur.headStyle = partial.headStyle;
+    }
+    if (partial.bootGlow !== undefined && this.data.unlocks.boots.includes(Number(partial.bootGlow))) {
+      cur.bootGlow = Number(partial.bootGlow);
+    }
+    this.data.equipped = cur;
+    this._save();
+    return { ...cur };
   }
 
   getSummary() {

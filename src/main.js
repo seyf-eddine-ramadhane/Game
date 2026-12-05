@@ -265,11 +265,31 @@ net.onConnectionChange = (connected) => {
   }
 };
 
+let lastCosmeticsKey = '';
+let currentThemeName = 'volcano';
+let spectatorCamMode = 0; // 0: Follow Ball, 1: Wide Sideline, 2: Behind Goal
+
+function applyServerCosmetics(cosmeticsMap) {
+  if (!cosmeticsMap) return;
+  const key = JSON.stringify(cosmeticsMap);
+  if (key === lastCosmeticsKey) return;
+  lastCosmeticsKey = key;
+  for (const role of ['att1', 'att2', 'gk']) {
+    if (cosmeticsMap[role] && entities[role]?.character?.setCosmetics) {
+      entities[role].character.setCosmetics(cosmeticsMap[role]);
+    }
+  }
+}
+
 net.onRoomState = (msg) => {
   if (!net.isSolo && msg.code) {
     lastOnlineRoomCode = msg.code;
   }
   ui.setRoomState(msg);
+  if (msg.cosmetics) applyServerCosmetics(msg.cosmetics);
+  if (!msg.isSpectator && msg.yourRole && entities[msg.yourRole]) {
+    net.setCosmetics(progression.getEquippedCosmetics());
+  }
   const myEnt = entities[msg.yourRole];
   if (myEnt) {
     camCtrl.snapToBall(myEnt.position, ball.position, true);
@@ -296,6 +316,9 @@ net.onEvent = (ev) => {
     soundFX.playKick(power, ev.kickType || 'driven', ev.pos || null);
     ball.triggerKickFlash(power);
     camCtrl.triggerReleaseSnap();
+    if (ev.isPerfect) {
+      ui.showCallout('PERFECT SHOT!', 'gold');
+    }
     if (ev.pos && power >= 0.3) {
       vfx.spawnSparks(ev.pos, Math.round(6 + power * JUICE.sparkCount));
       vfx.spawnRing(ev.pos, { color: 0xfff0a8, maxScale: 1.8 + power * 2.2, duration: JUICE.shockwaveDuration });
@@ -308,7 +331,13 @@ net.onEvent = (ev) => {
   } else if (ev.type === 'turf') {
     soundFX.playTurf(ev.speed || 4, ev.pos || null);
     ball.triggerSquash(0.18);
-    if (ev.pos) vfx.spawnDust(ev.pos, 5);
+    if (ev.pos) {
+      vfx.spawnDust(ev.pos, 5);
+      if ((ev.speed || 0) > 5.5 && !lowGraphics) {
+        const themeRingCol = currentThemeName === 'volcano' ? 0xff7b3d : currentThemeName === 'forest' ? 0x39ff88 : 0x38bdf8;
+        vfx.spawnRing(ev.pos, { color: themeRingCol, maxScale: 1.4, duration: 0.28 });
+      }
+    }
   } else if (ev.type === 'glass') {
     soundFX.playGlass(ev.pos || null);
     ball.triggerSquash(0.24);
@@ -322,6 +351,7 @@ net.onEvent = (ev) => {
     if (!reduceMotion) chromaticAmount = JUICE.chromaticMax;
   } else if (ev.type === 'near_miss') {
     soundFX.groanCrowd();
+    ui.showCallout('NEAR MISS!', 'amber');
   } else if (ev.type === 'skill') {
     const map = { stepover: 'STEPOVER', roulette: 'ROULETTE', nutmeg: 'NUTMEG', punch: 'PUNCH' };
     const ent = entities[ev.role];
@@ -332,6 +362,11 @@ net.onEvent = (ev) => {
     soundFX.playPass(ev.count || 1);
     progression.recordPass(ev.count || 1);
     ui.updateProgression(progression.getSummary());
+    if (ev.perfectPass) {
+      ui.showCallout(ev.comboTier ? `PERFECT PASS • ${ev.comboTier}` : 'PERFECT PASS!', 'green');
+    } else if (ev.comboTier) {
+      ui.showCallout(ev.comboTier, 'cyan');
+    }
     linkPulseTimer = 0.45;
     if (ev.receiverRole && entities[ev.receiverRole]?.triggerPassPopup) {
       entities[ev.receiverRole].triggerPassPopup();
@@ -350,8 +385,13 @@ net.onEvent = (ev) => {
     ui.triggerImpactFlash('save');
     camCtrl.addShake(FEEL.shotShakeIntensity * 1.2, 0.22, ev.pos ? { x: ev.pos.x - cam.position.x, z: ev.pos.z - cam.position.z } : null);
     if (!reduceMotion) chromaticAmount = Math.max(chromaticAmount, JUICE.chromaticMax * 0.85);
-    if (ev.isCatch) entities.gk.character.triggerAction('CATCH', 0.35);
-    else entities.gk.character.triggerAction('PARRY', 0.35);
+    if (ev.isCatch) {
+      entities.gk.character.triggerAction('CATCH', 0.35);
+      ui.showCallout('CLEAN CATCH!', 'gold');
+    } else {
+      entities.gk.character.triggerAction('PARRY', 0.35);
+      ui.showCallout('GREAT PARRY!', 'gold');
+    }
     camCtrl.triggerReleaseSnap();
     ui.showSaveBanner(`SAVE! ${ev.shooterId || 'Attacker'} is now the keeper`);
   } else if (ev.type === 'goal') {
@@ -373,7 +413,7 @@ net.onEvent = (ev) => {
     if (!reduceMotion) chromaticAmount = JUICE.chromaticMax;
     celebration.trigger(!lowGraphics);
     if (replay.startGoalReplay(ev.replayFrames)) {
-      ui.setReplayVisible(true);
+      ui.setReplayVisible(true, replay.getCameraLabel());
     }
   }
 };
@@ -384,6 +424,7 @@ camCtrl.setShakeEnabled(initialFeelPrefs.screenShake && !reduceMotion);
 camCtrl.sensitivityScale = initialFeelPrefs.sensitivity ?? 1.0;
 camCtrl.invertY = Boolean(initialFeelPrefs.invertY);
 inputManager.setKeybinds(ui.getKeybinds());
+ui.updateCosmeticsUI(progression.data.unlocks, progression.getEquippedCosmetics());
 
 // UI handlers
 ui.setHandlers({
@@ -435,6 +476,24 @@ ui.setHandlers({
     } catch (err) {
       ui.setConnectionStatus('Could not join room');
       ui.setError(err.message);
+    }
+  },
+  onSpectateRoom: async (code, playerName) => {
+    try {
+      ui.setConnectionStatus(`Spectating room ${code}...`);
+      await net.joinSpectator(code, playerName);
+      ui.hideOverlay();
+    } catch (err) {
+      ui.setConnectionStatus('Could not spectate room');
+      ui.setError(err.message);
+    }
+  },
+  onCosmeticsChange: (cos) => {
+    const saved = progression.setEquippedCosmetics(cos);
+    ui.updateCosmeticsUI(progression.data.unlocks, saved);
+    if (net.roomCode && net.yourRole && net.yourRole !== 'spectator') {
+      net.setCosmetics(saved);
+      entities[net.yourRole]?.character?.setCosmetics?.(saved);
     }
   },
   onToggleReady: () => {
@@ -491,6 +550,7 @@ ui.setHandlers({
     ui.showLobby?.();
   },
   onThemeChange: (themeName) => {
+    currentThemeName = themeName;
     themeManager.applyTheme(themeName);
     soundFX.setMusicTheme(themeName);
   },
@@ -541,6 +601,14 @@ const onGlobalKeyDown = (e) => {
   if (e.code === 'Space' && replay.active && !replay.isPotmLoop) {
     replay.stop();
     ui.setReplayVisible(false);
+  }
+  if (e.code === 'KeyC' && !e.repeat && !keybindListening) {
+    if (replay.active) {
+      const lbl = replay.cycleCameraMode();
+      ui.setReplayVisible(true, lbl);
+    } else if (net.yourRole === 'spectator') {
+      spectatorCamMode = (spectatorCamMode + 1) % 3;
+    }
   }
 };
 window.addEventListener('keydown', onGlobalKeyDown);
@@ -642,6 +710,7 @@ function animate() {
 
   if (snap) {
     serverMatchState = snap.matchState;
+    if (snap.cosmetics) applyServerCosmetics(snap.cosmetics);
     ui.setScore(snap.goals, snap.saves);
     ui.setTimer(snap.roundTimeLeft);
     if (snap.stats) {
@@ -735,7 +804,7 @@ function animate() {
   }
 
   // Send inputs to authoritative server at capped 60Hz (or immediately on one-shot actions)
-  if (net.roomCode && (serverMatchState === 'PLAYING' || serverMatchState === 'COUNTDOWN')) {
+  if (net.roomCode && net.yourRole !== 'spectator' && (serverMatchState === 'PLAYING' || serverMatchState === 'COUNTDOWN')) {
     queuedInputMerge.burstTriggered = queuedInputMerge.burstTriggered || p1Input.burstTriggered;
     queuedInputMerge.dribbleMoveTriggered = queuedInputMerge.dribbleMoveTriggered || p1Input.dribbleMoveTriggered;
     queuedInputMerge.shortPassTriggered = queuedInputMerge.shortPassTriggered || p1Input.shortPassTriggered;
@@ -966,6 +1035,7 @@ function animate() {
             const elapsed = sb.diveElapsed || 0;
             const inCatchWindow = diving && elapsed >= KEEPER.catchWindowStart && elapsed <= KEEPER.catchWindowEnd;
             const parryOnly = diving && !inCatchWindow;
+            if (diving && elapsed < 0.04) soundFX.playDive();
             entities.gk.setCatchWindowState(inCatchWindow, parryOnly);
             entities.gk.character.setGloveHighlight(inCatchWindow, parryOnly);
           }
@@ -1023,6 +1093,15 @@ function animate() {
         footstepDustTimer = 0.09;
       }
     }
+  } else if (net.yourRole === 'spectator' && serverMatchState !== 'LOBBY') {
+    if (spectatorCamMode === 1) {
+      cam.position.lerp(_camRight.set(13.5, 7.5, ball.position.z * 0.4 + 4), Math.min(1, 5 * dt));
+    } else if (spectatorCamMode === 2) {
+      cam.position.lerp(_camRight.set(ball.position.x * 0.35, 3.2, -19.2), Math.min(1, 5 * dt));
+    } else {
+      cam.position.lerp(_camRight.set(ball.position.x * 0.65, 5.2, ball.position.z + 9.5), Math.min(1, 5 * dt));
+    }
+    cam.lookAt(ball.position);
   }
 
   // Chromatic aberration decay

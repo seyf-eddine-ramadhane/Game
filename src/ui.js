@@ -1,5 +1,5 @@
 import { soundFX } from './audio.js';
-import { DEFAULT_KEYBINDS, GAME_MODES, JUICE, MODIFIERS } from './config.js';
+import { COSMETICS, DEFAULT_KEYBINDS, GAME_MODES, JUICE, MODIFIERS } from './config.js';
 
 const ROLE_LABELS = {
   att1: 'Attacker 1 (Teal)',
@@ -63,6 +63,10 @@ export function createUI(container) {
 
   const countdownBanner = document.createElement('div');
   countdownBanner.className = 'countdown-banner';
+
+  const calloutToast = document.createElement('div');
+  calloutToast.className = 'callout-toast';
+  let calloutTimer = null;
 
   const chatFeed = document.createElement('div');
   chatFeed.className = 'quick-chat-feed';
@@ -177,6 +181,7 @@ export function createUI(container) {
           <div class="join-row">
             <input type="text" maxlength="4" class="room-input" id="room-code-input" placeholder="CODE" />
             <button type="button" class="ui-btn secondary" id="btn-join">Join</button>
+            <button type="button" class="ui-btn secondary" id="btn-spectate">Spectate</button>
           </div>
         </div>
 
@@ -245,6 +250,12 @@ export function createUI(container) {
           <div class="audio-row"><span>Sens</span><input type="range" min="30" max="250" id="cam-sens" /><span id="val-sens">1.0x</span></div>
         </div>
 
+        <div class="solo-row" id="cosmetic-row" style="margin-top:8px; flex-wrap:wrap; gap:6px;">
+          <button type="button" class="pref-btn" id="btn-cos-kit">Kit: stripes</button>
+          <button type="button" class="pref-btn" id="btn-cos-head">Head: spiky</button>
+          <button type="button" class="pref-btn" id="btn-cos-boot">Boot Glow</button>
+        </div>
+
         <div class="keybind-grid" id="keybind-grid"></div>
       </div>
 
@@ -280,6 +291,7 @@ export function createUI(container) {
     passChainPill,
     replayBadge,
     countdownBanner,
+    calloutToast,
     tutorialCard,
     chatFeed,
     p1Hud,
@@ -334,6 +346,10 @@ export function createUI(container) {
 
   const btnCreate = overlay.querySelector('#btn-create');
   const btnJoin = overlay.querySelector('#btn-join');
+  const btnSpectate = overlay.querySelector('#btn-spectate');
+  const btnCosKit = overlay.querySelector('#btn-cos-kit');
+  const btnCosHead = overlay.querySelector('#btn-cos-head');
+  const btnCosBoot = overlay.querySelector('#btn-cos-boot');
   const roomInput = overlay.querySelector('#room-code-input');
   const btnReady = overlay.querySelector('#btn-ready');
   const btnCopyLink = overlay.querySelector('#btn-copy-link');
@@ -591,6 +607,47 @@ export function createUI(container) {
   btnTutorial.addEventListener('click', () => {
     lobbyError.textContent = '';
     if (handlers.onStartTutorial) handlers.onStartTutorial();
+  });
+
+  btnSpectate.addEventListener('click', () => {
+    lobbyError.textContent = '';
+    const code = roomInput.value.trim().toUpperCase();
+    if (!code) {
+      lobbyError.textContent = 'Enter a 4-letter room code to spectate.';
+      return;
+    }
+    if (handlers.onSpectateRoom) handlers.onSpectateRoom(code, nameInput.value.trim());
+  });
+
+  let cosmeticUnlocks = { kits: ['solid', 'stripes', 'chevron'], boots: [0x45ffdf] };
+  let equippedCosmetics = { kitPattern: 'stripes', headStyle: 'spiky', bootGlow: 0x45ffdf };
+  function syncCosmeticButtons() {
+    btnCosKit.textContent = `Kit: ${equippedCosmetics.kitPattern}`;
+    btnCosHead.textContent = `Head: ${equippedCosmetics.headStyle}`;
+    const hex = `#${Number(equippedCosmetics.bootGlow || 0x45ffdf).toString(16).padStart(6, '0')}`;
+    btnCosBoot.style.borderColor = hex;
+    btnCosBoot.textContent = `Boots: ${hex}`;
+  }
+  btnCosKit.addEventListener('click', () => {
+    const kits = cosmeticUnlocks.kits && cosmeticUnlocks.kits.length > 0 ? cosmeticUnlocks.kits : ['solid'];
+    const idx = (kits.indexOf(equippedCosmetics.kitPattern) + 1) % kits.length;
+    equippedCosmetics.kitPattern = kits[idx];
+    syncCosmeticButtons();
+    if (handlers.onCosmeticsChange) handlers.onCosmeticsChange({ ...equippedCosmetics });
+  });
+  btnCosHead.addEventListener('click', () => {
+    const heads = COSMETICS.headStyles;
+    const idx = (heads.indexOf(equippedCosmetics.headStyle) + 1) % heads.length;
+    equippedCosmetics.headStyle = heads[idx];
+    syncCosmeticButtons();
+    if (handlers.onCosmeticsChange) handlers.onCosmeticsChange({ ...equippedCosmetics });
+  });
+  btnCosBoot.addEventListener('click', () => {
+    const boots = cosmeticUnlocks.boots && cosmeticUnlocks.boots.length > 0 ? cosmeticUnlocks.boots : [0x45ffdf];
+    const idx = (boots.indexOf(equippedCosmetics.bootGlow) + 1) % boots.length;
+    equippedCosmetics.bootGlow = boots[idx];
+    syncCosmeticButtons();
+    if (handlers.onCosmeticsChange) handlers.onCosmeticsChange({ ...equippedCosmetics });
   });
 
   btnSkipTut.addEventListener('click', (e) => {
@@ -990,8 +1047,14 @@ export function createUI(container) {
         countdownBanner.classList.add('visible');
       }
     },
-    setReplayVisible(visible) {
+    setReplayVisible(visible, camLabel = 'Auto') {
+      replayBadge.textContent = `● REPLAY [${camLabel}] (C: Angle • Space/Click: Skip)`;
       replayBadge.classList.toggle('visible', visible);
+    },
+    updateCosmeticsUI(unlocks, equipped) {
+      if (unlocks) cosmeticUnlocks = unlocks;
+      if (equipped) equippedCosmetics = { ...equippedCosmetics, ...equipped };
+      syncCosmeticButtons();
     },
     addQuickChat(sender, message) {
       const item = document.createElement('div');
@@ -1009,17 +1072,29 @@ export function createUI(container) {
       if (pct === _lastStaminaPct) return;
       _lastStaminaPct = pct;
       staminaRing.style.strokeDashoffset = String(circumference * (1 - clamped));
+      staminaRing.classList.toggle('low', clamped <= 0.2);
       barLabelEl.textContent = `${pct}%`;
     },
     updatePower(charging, ratio, isLob) {
       const pct = Math.round(ratio * 100);
-      const key = `${charging ? 1 : 0}|${pct}|${isLob ? 1 : 0}`;
+      const sweet = charging && ratio >= 0.72;
+      const key = `${charging ? 1 : 0}|${pct}|${isLob ? 1 : 0}|${sweet ? 1 : 0}`;
       if (key === _lastPowerKey) return;
       _lastPowerKey = key;
       powerWrap.classList.toggle('active', charging);
       powerWrap.classList.toggle('lob', isLob);
+      powerWrap.classList.toggle('sweet', sweet);
       powerFill.style.width = `${pct}%`;
-      powerLabel.textContent = isLob ? 'LOB' : 'POWER';
+      powerLabel.textContent = isLob ? 'LOB' : sweet ? 'MAX' : 'POWER';
+    },
+    showCallout(text, variant = 'cyan') {
+      if (!text) return;
+      calloutToast.textContent = text;
+      calloutToast.className = `callout-toast ${variant} visible`;
+      if (calloutTimer) clearTimeout(calloutTimer);
+      calloutTimer = setTimeout(() => {
+        calloutToast.classList.remove('visible');
+      }, 1350);
     },
     updateStatsHud(stats = [], yourPlayerId = null) {
       let key = `${yourPlayerId || ''}:`;

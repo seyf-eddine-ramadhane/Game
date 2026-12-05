@@ -317,6 +317,15 @@ export class NetworkClient {
     this._send({ type: 'join_room', code, preferredRole, playerName, reconnectToken: token });
   }
 
+  async joinSpectator(code, playerName = null) {
+    await this.connect();
+    this._send({ type: 'join_spectator', code, playerName });
+  }
+
+  setCosmetics(cosmetics) {
+    this._send({ type: 'set_cosmetics', cosmetics });
+  }
+
   toggleReady() {
     this._send({ type: 'toggle_ready' });
   }

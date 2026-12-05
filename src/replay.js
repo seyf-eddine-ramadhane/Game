@@ -17,6 +17,16 @@ export class ReplayManager {
     this.cursorMs = 0;
     this.durationMs = 0;
     this.isPotmLoop = false;
+    this.camMode = 0; // 0: Auto, 1: Sideline, 2: Striker, 3: Goal Line
+  }
+
+  cycleCameraMode() {
+    this.camMode = (this.camMode + 1) % 4;
+    return this.getCameraLabel();
+  }
+
+  getCameraLabel() {
+    return ['Auto', 'Sideline', 'Striker', 'Goal Line'][this.camMode] || 'Auto';
   }
 
   record(ball, entities) {
@@ -132,11 +142,19 @@ export class ReplayManager {
     entities.gk.position.lerpVectors(a.gkPos, b.gkPos, alpha);
     entities.gk.mesh.rotation.y = lerpAngle(a.gkRotY, b.gkRotY, alpha);
 
-    // 3 broadcast camera angles
-    if (progress < 0.4) {
+    // 3 broadcast camera angles (auto-cycled or manually selected via 'C')
+    const mode =
+      this.camMode === 0
+        ? progress < 0.4
+          ? 1
+          : progress < 0.75
+          ? 2
+          : 3
+        : this.camMode;
+    if (mode === 1) {
       // Angle 1: Wide sideline broadcast
       replayCam.position.set(10.5, 5.2, ball.position.z + 6.5);
-    } else if (progress < 0.75) {
+    } else if (mode === 2) {
       // Angle 2: Striker follow angle
       replayCam.position.set(
         THREE.MathUtils.clamp(ball.position.x - 4.2, -11, 11),

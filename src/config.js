@@ -420,3 +420,12 @@ export const GRAPHICS_PRESETS = {
 export const NETWORK = {
   inputSendHz: 60, // Cap client->server input rate (well under 90 msg/s server limit)
 };
+
+export const SKILL_REWARDS = {
+  perfectPassMinDist: 5.5,
+  perfectPassCooldown: 2.5,
+  perfectShotMinPower: 0.72,
+  perfectShotCornerRatio: 0.25,
+  nearMissMaxMarginX: 1.25,
+  nearMissMaxY: 3.5,
+};

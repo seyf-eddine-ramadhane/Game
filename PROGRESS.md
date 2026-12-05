@@ -70,3 +70,11 @@
 - **HUD Dirty-Checking (`src/ui.js`):** Cached previous values for `setScore`, `setTimer`, `updateStamina`, `updatePower`, `updateStatsHud`, and `updateDebug` to eliminate redundant DOM writes/rebuilds per frame.
 - **Server Fixed-Timestep Scheduler (`server/room.js`):** Replaced raw `setInterval` ticking with a monotonic `performance.now()` fixed-timestep (`1/60s`) accumulator capped at `MAX_CATCHUP = 3` steps and added `getPerfStats()` diagnostics.
 - **GC & Architecture (`src/keeper.js`, `src/renderPipeline.js`):** Eliminated per-dive/slide `Vector3.clone()` in `Goalkeeper` and extracted WebGL/post-processing lifecycle into `RenderPipeline`.
+
+
+## Fantastic Game Enhancements (Phase 4 & Polish)
+- **Skill Rewards & Anti-Exploit (`src/config.js`, `server/physics.js`, `src/main.js`, `src/ui.js`):** Added server-authoritative `Perfect Pass` (min 5.5m distance, 2.5s cooldown), `Perfect Shot` (power >= 0.72, on-target corner/bicycle), `Combo x2 / x3 / HOT STREAK!` pass tiers, and single-trigger `Near Miss` detection with top-center callout toasts.
+- **HUD & Audio Polish (`src/ui.js`, `src/style.css`, `src/audio.js`, `src/main.js`):** Added power-bar threshold highlight (`MAX` at >= 72%), low-stamina warning (`<= 20%`), theme-colored high-speed ground impact rings, and `playDive()` / `playLanding()` Web Audio effects.
+- **Character Customization Sync (`src/progression.js`, `src/ui.js`, `server/room.js`, `server/index.js`, `src/net.js`, `src/main.js`):** Added Kit Pattern, Head Style, and Boot Glow selectors in Settings tied to `ProgressionManager` unlocks, validated server-side via `set_cosmetics`, and synchronized across all clients.
+- **Read-Only Spectator Mode & Replay Camera Switching (`server/room.js`, `server/index.js`, `src/net.js`, `src/replay.js`, `src/ui.js`, `src/main.js`):** Added `Spectate` button (`join_spectator`), read-only spectator snapshot/chat broadcasting, `C` key camera angle cycling during replays (`Auto`, `Sideline`, `Striker`, `Goal Line`) and spectating.
+- **Remaining Planned Items:** Competitive Ranked Mode (Elo/leaderboard persistence), Additional Arenas, and Knockout Tournament Mode remain unimplemented (no durable database backend exists in this repo).

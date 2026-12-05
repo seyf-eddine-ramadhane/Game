@@ -1238,6 +1238,42 @@ body.colorblind .hud-score,
 body.colorblind .stamina-ring-label { color: #60a5fa; }
 body.colorblind .pass-chain-pill.unlocked { color: #60a5fa; border-color: #60a5fa; }
 
+.power-bar-wrap.sweet .power-bar-fill {
+  background: linear-gradient(90deg, #2ef2d0, #fbbf24);
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.75);
+}
+
+.stamina-ring-fg.low {
+  stroke: #fb7185 !important;
+}
+
+.callout-toast {
+  position: fixed;
+  top: 108px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-8px);
+  padding: 6px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: rgba(12, 18, 34, 0.9);
+  border: 1px solid rgba(46, 242, 208, 0.55);
+  color: #2ef2d0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  z-index: 5;
+}
+.callout-toast.visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+.callout-toast.gold { border-color: #fbbf24; color: #fbbf24; }
+.callout-toast.green { border-color: #39ff88; color: #39ff88; }
+.callout-toast.amber { border-color: #fb923c; color: #fb923c; }
+
 @media (max-width: 1366px), (max-height: 760px) {
   .hud-top { top: 10px; padding: 6px 14px; }
   .pass-chain-pill { top: 62px; font-size: 11px; padding: 4px 12px; }

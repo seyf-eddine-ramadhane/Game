@@ -1,4 +1,4 @@
-import { ARENA, BALL, BOT_DIFFICULTIES, GOAL, GOAL_ZONE, KEEPER, MATCH, PASS_CHAIN, PASSING, PLAYER, POSSESSION, RIG, SHOT, TIMINGS } from '../src/config.js';
+import { ARENA, BALL, BOT_DIFFICULTIES, GOAL, GOAL_ZONE, KEEPER, MATCH, PASS_CHAIN, PASSING, PLAYER, POSSESSION, RIG, SHOT, SKILL_REWARDS, TIMINGS } from '../src/config.js';
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
@@ -58,6 +58,7 @@ export function createEntityState(role) {
     callTimer: 0,
     botKickCooldown: 0,
     botCallCooldown: 0,
+    perfectPassCooldown: 0,
     skillCooldown: 0,
     possessLockout: 0,
     stridePhase: 0,
@@ -87,6 +88,7 @@ export function createBallState() {
     afterTouchSteerX: 0,
     afterTouchSteerZ: 0,
     afterTouchDir: 0,
+    lastPassMeta: null,
     lastTouchId: null,
     prevTouchId: null,
     passChain: {
@@ -170,14 +172,30 @@ function registerAttackerTouch(ball, ent, events) {
   if (ball.passChain.lastAttackerRole && ball.passChain.lastAttackerRole !== ent.role) {
     ball.passChain.count += 1;
     ball.passChain.prevAttackerId = ball.passChain.lastAttackerId;
+    const isPerfectPass = Boolean(
+      ball.lastPassMeta &&
+      ball.lastPassMeta.passerRole !== ent.role &&
+      ball.lastPassMeta.dist >= SKILL_REWARDS.perfectPassMinDist
+    );
+    const comboTier =
+      ball.passChain.count >= 4
+        ? 'HOT STREAK!'
+        : ball.passChain.count === 3
+        ? 'COMBO x3!'
+        : ball.passChain.count === 2
+        ? 'COMBO x2!'
+        : null;
     events.push({
       type: 'pass_complete',
       count: ball.passChain.count,
       receiverRole: ent.role,
       receiverId: ent.playerId,
       passerId: ball.passChain.lastAttackerId,
+      perfectPass: isPerfectPass,
+      comboTier,
     });
   }
+  ball.lastPassMeta = null;
   ball.passChain.lastAttackerRole = ent.role;
   ball.passChain.lastAttackerId = ent.playerId;
   recordBallTouch(ball, ent.playerId);
@@ -287,21 +305,46 @@ export function stepAttacker(
         kickBall(ball, pk.dir, pk.speed, pk.lift, ent.role);
         ent.possessLockout = POSSESSION.reacquireLockout;
         registerAttackerTouch(ball, ent, events);
+        if (assisted && teammate && ent.perfectPassCooldown <= 0) {
+          const passDist = Math.hypot(teammate.x - ent.x, teammate.z - ent.z);
+          if (passDist >= SKILL_REWARDS.perfectPassMinDist) {
+            ball.lastPassMeta = { passerRole: ent.role, dist: passDist };
+            ent.perfectPassCooldown = SKILL_REWARDS.perfectPassCooldown;
+          }
+        }
         if (pk.receiverRole) {
           ball.intendedReceiverRole = pk.receiverRole;
           ball.receiverExpiry = pk.receiverExpiry;
+          if (teammate && ent.perfectPassCooldown <= 0) {
+            const passDist = Math.hypot(teammate.x - ent.x, teammate.z - ent.z);
+            if (passDist >= SKILL_REWARDS.perfectPassMinDist) {
+              ball.lastPassMeta = { passerRole: ent.role, dist: passDist };
+              ent.perfectPassCooldown = SKILL_REWARDS.perfectPassCooldown;
+            }
+          }
         }
+        let isPerfectShot = false;
         if (pk.isShot) {
           const totalSpeed = Math.hypot(ball.vx, ball.vy, ball.vz);
           if (pk.ratio >= SHOT.minPowerThreshold || totalSpeed >= SHOT.minBallSpeed) {
+            const onTarget = isShotOnTarget(ball);
+            const tGoal = ball.vz < -0.5 ? (GOAL.zLine - ball.z) / ball.vz : 0;
+            const xAtGoal = ball.x + ball.vx * tGoal;
+            const isBicycle = ball.y >= 0.85;
+            isPerfectShot =
+              onTarget &&
+              pk.ratio >= SKILL_REWARDS.perfectShotMinPower &&
+              (Math.abs(xAtGoal) >= GOAL.width * SKILL_REWARDS.perfectShotCornerRatio || isBicycle);
             ball.shot = {
               active: true,
               shooterRole: ent.role,
               shooterId: ent.playerId,
-              onTarget: isShotOnTarget(ball),
+              onTarget,
               saved: false,
+              nearMissTriggered: false,
+              isPerfect: isPerfectShot,
               shotDist: Math.hypot(ball.x, ball.z - GOAL.zLine),
-              isBicycle: ball.y >= 0.85,
+              isBicycle,
             };
           } else {
             ball.shot.active = false;
@@ -318,6 +361,7 @@ export function stepAttacker(
           role: ent.role,
           power: pk.ratio,
           kickType: pk.kickType,
+          isPerfect: isPerfectShot,
           pos: { x: ball.x, y: ball.y, z: ball.z },
         });
       }
@@ -329,6 +373,7 @@ export function stepAttacker(
   }
   if (ent.botKickCooldown > 0) ent.botKickCooldown = Math.max(0, ent.botKickCooldown - dt);
   if (ent.botCallCooldown > 0) ent.botCallCooldown = Math.max(0, ent.botCallCooldown - dt);
+  if (ent.perfectPassCooldown > 0) ent.perfectPassCooldown = Math.max(0, ent.perfectPassCooldown - dt);
   ent.botPhase = (ent.botPhase || 0) + dt * 1.4;
 
   const diff = BOT_DIFFICULTIES[difficulty] || BOT_DIFFICULTIES.pro;
@@ -610,6 +655,13 @@ export function stepAttacker(
         }
         ent.possessLockout = POSSESSION.reacquireLockout;
         registerAttackerTouch(ball, ent, events);
+        if (assisted && teammate && ent.perfectPassCooldown <= 0) {
+          const passDist = Math.hypot(teammate.x - ent.x, teammate.z - ent.z);
+          if (passDist >= SKILL_REWARDS.perfectPassMinDist) {
+            ball.lastPassMeta = { passerRole: ent.role, dist: passDist };
+            ent.perfectPassCooldown = SKILL_REWARDS.perfectPassCooldown;
+          }
+        }
         ball.shot.active = false;
         ball.shot.onTarget = false;
         ball.shot.saved = false;
@@ -1348,7 +1400,13 @@ export function stepBall(
       if (Math.abs(ball.vz) > 3.0) {
         events.push({ type: 'glass', pos: { x: ball.x, y: ball.y, z: ball.z } });
       }
-      if (ball.shot.active && Math.abs(ball.x) < GOAL.width) {
+      if (
+        ball.shot.active &&
+        !ball.shot.nearMissTriggered &&
+        Math.abs(ball.x) < GOAL.width / 2 + SKILL_REWARDS.nearMissMaxMarginX &&
+        ball.y < SKILL_REWARDS.nearMissMaxY
+      ) {
+        ball.shot.nearMissTriggered = true;
         events.push({ type: 'near_miss', pos: { x: ball.x, y: ball.y, z: ball.z } });
       }
       ball.vz = -ball.vz * bounce;
