@@ -33,7 +33,8 @@ const onVisibilityChange = () => {
     ui.showResumePrompt();
   } else if (!document.hidden) {
     soloPaused = false;
-    clock.getDelta(); // Discard elapsed hidden time to avoid dt jump
+    timer.update(performance.now());
+    timer.getDelta(); // Discard elapsed hidden time to avoid dt jump
     inputSendAccum = 0;
   }
 };
@@ -647,7 +648,8 @@ renderPipeline.onContextRestored = (err) => {
   }
 };
 
-const clock = new THREE.Clock();
+const timer = new THREE.Timer();
+timer.connect(document);
 const _rollAxis = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const INPUT_SEND_INTERVAL = 1 / NETWORK.inputSendHz;
@@ -664,14 +666,15 @@ let queuedInputMerge = {
   lobModifier: false,
 };
 
-function animate() {
+function animate(timestamp) {
   if (cleanedUp || renderPipeline.contextLost) {
     rafId = null;
     return;
   }
   rafId = requestAnimationFrame(animate);
   if (soloPaused) return;
-  const dt = Math.min(clock.getDelta(), 0.05);
+  timer.update(timestamp);
+  const dt = Math.min(timer.getDelta(), 0.05);
 
   const gpNav = inputManager.pollGamepadMenuNav();
   if (gpNav) ui.handleGamepadNav(gpNav);
@@ -1255,6 +1258,7 @@ export function cleanupGame() {
 
   inputManager.dispose();
   camCtrl.dispose();
+  timer.dispose?.();
   net.dispose();
   soundFX.dispose();
   ui.dispose();

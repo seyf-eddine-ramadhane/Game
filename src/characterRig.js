@@ -442,6 +442,7 @@ export class CharacterRig {
     let spineRotX = 0;
     let spineRotY = 0;
     let headRotX = 0;
+    let headRotY = 0;
 
     let lHipX = 0;
     let lHipZ = 0;
@@ -676,6 +677,7 @@ export class CharacterRig {
     this.spine.rotation.x = THREE.MathUtils.lerp(this.spine.rotation.x, spineRotX, blend);
     this.spine.rotation.y = THREE.MathUtils.lerp(this.spine.rotation.y, spineRotY, blend);
     this.headGroup.rotation.x = THREE.MathUtils.lerp(this.headGroup.rotation.x, headRotX, blend);
+    this.headGroup.rotation.y = THREE.MathUtils.lerp(this.headGroup.rotation.y, headRotY, blend);
 
     this.leftLeg.hip.rotation.x = THREE.MathUtils.lerp(this.leftLeg.hip.rotation.x, lHipX, blend);
     this.leftLeg.hip.rotation.z = THREE.MathUtils.lerp(this.leftLeg.hip.rotation.z, lHipZ, blend);
