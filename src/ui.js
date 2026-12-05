@@ -116,6 +116,10 @@ export function createUI(container) {
 
       <div class="lobby-error" id="lobby-error"></div>
 
+      <div class="solo-row" id="resume-panel" style="display: none; justify-content: center; margin-bottom: 10px;">
+        <button type="button" class="ui-btn" id="btn-resume">Resume Match</button>
+      </div>
+
       <div class="menu-nav-tabs" id="menu-tabs">
         <button type="button" class="pref-btn active" data-tab="play">Play</button>
         <button type="button" class="pref-btn" data-tab="friends">Play with Friends</button>
@@ -327,6 +331,8 @@ export function createUI(container) {
   const btnCopyLink = overlay.querySelector('#btn-copy-link');
   const btnSwapRole = overlay.querySelector('#btn-swap-role');
   const btnStart = overlay.querySelector('#btn-start');
+  const resumePanel = overlay.querySelector('#resume-panel');
+  const btnResume = overlay.querySelector('#btn-resume');
   const slotEls = overlay.querySelectorAll('.roster-slot');
 
   const themeBtns = overlay.querySelectorAll('.pref-btn[data-theme]');
@@ -423,16 +429,25 @@ export function createUI(container) {
       btn.addEventListener('click', () => {
         listeningAction = action;
         renderKeybinds();
+        if (handlers.onKeybindListeningChange) handlers.onKeybindListeningChange(true);
       });
       keybindGrid.appendChild(btn);
     }
   }
   renderKeybinds();
 
-  window.addEventListener('keydown', (e) => {
+  const onKeybindCapture = (e) => {
     if (!listeningAction) return;
+    if (e.repeat) return;
     e.preventDefault();
     e.stopPropagation();
+    e.stopImmediatePropagation();
+    if (e.code === 'Escape') {
+      listeningAction = null;
+      renderKeybinds();
+      if (handlers.onKeybindListeningChange) handlers.onKeybindListeningChange(false);
+      return;
+    }
     keybinds[listeningAction] = e.code;
     listeningAction = null;
     try {
@@ -442,7 +457,9 @@ export function createUI(container) {
     }
     renderKeybinds();
     if (handlers.onKeybindsChange) handlers.onKeybindsChange({ ...keybinds });
-  });
+    if (handlers.onKeybindListeningChange) handlers.onKeybindListeningChange(false);
+  };
+  window.addEventListener('keydown', onKeybindCapture, true);
 
   function switchTab(name) {
     tabBtns.forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
@@ -481,6 +498,12 @@ export function createUI(container) {
     });
   }
 
+  const onOverlayBackdropClick = () => {
+    if (resumePanel.style.display !== 'none' && handlers.onResume) {
+      handlers.onResume();
+    }
+  };
+  overlay.addEventListener('click', onOverlayBackdropClick);
   overlay.querySelector('#overlay-card').addEventListener('click', (e) => e.stopPropagation());
   overlay.querySelectorAll('button').forEach((btn) => {
     btn.addEventListener('mouseenter', () => soundFX.playHover());
@@ -593,6 +616,11 @@ export function createUI(container) {
 
   btnStart.addEventListener('click', () => {
     if (handlers.onStartMatch) handlers.onStartMatch();
+  });
+
+  btnResume.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (handlers.onResume) handlers.onResume();
   });
 
   btnRematch.addEventListener('click', () => {
@@ -755,22 +783,30 @@ export function createUI(container) {
         overlayTag.textContent = `Room ${code} • Share link or swap roles`;
         overlayTitle.textContent = `ROOM ${code}`;
         overlayDesc.style.display = 'block';
+        resumePanel.style.display = 'none';
         roundStats.style.display = 'none';
         overlay.classList.remove('hidden');
+        if (handlers.onOverlayChange) handlers.onOverlayChange(true);
       }
     },
-    showResumePrompt() {
-      overlayTag.textContent = 'Paused (Pointer Unlocked)';
-      overlayTitle.textContent = 'CLICK START / RESUME';
+    showResumePrompt(customMsg = null) {
+      overlayTag.textContent = customMsg || 'Paused (Pointer Unlocked)';
+      overlayTitle.textContent = 'GAME PAUSED';
       overlayDesc.style.display = 'none';
+      resumePanel.style.display = 'flex';
       roundStats.style.display = 'none';
       overlay.classList.remove('hidden');
+      if (handlers.onOverlayChange) handlers.onOverlayChange(true);
+    },
+    isOverlayVisible() {
+      return !overlay.classList.contains('hidden');
     },
     showRoundEnd(goals, saves, stats = [], totalPasses = 0, bestChain = 0, timeline = []) {
       const winnerText = goals > saves ? 'ATTACKERS WIN!' : goals < saves ? 'GOALKEEPER WINS!' : 'DRAW!';
       overlayTag.textContent = `Full Time • Team ${goals} — ${saves} Saves`;
       overlayTitle.textContent = winnerText;
       overlayDesc.style.display = 'none';
+      resumePanel.style.display = 'none';
       roundStats.style.display = 'block';
       sumGoals.textContent = String(goals);
       sumSaves.textContent = String(saves);
@@ -819,9 +855,12 @@ export function createUI(container) {
         )
         .join('');
       overlay.classList.remove('hidden');
+      if (handlers.onOverlayChange) handlers.onOverlayChange(true);
     },
     hideOverlay() {
+      resumePanel.style.display = 'none';
       overlay.classList.add('hidden');
+      if (handlers.onOverlayChange) handlers.onOverlayChange(false);
     },
     setPointerLocked(locked) {
       reticle.classList.toggle('active', locked);
@@ -948,6 +987,14 @@ export function createUI(container) {
       bannerTimeout = setTimeout(() => {
         goalBanner.classList.remove('visible', 'subtext');
       }, 1800);
+    },
+    dispose() {
+      window.removeEventListener('keydown', onKeybindCapture, true);
+      overlay.removeEventListener('click', onOverlayBackdropClick);
+      if (bannerTimeout) {
+        clearTimeout(bannerTimeout);
+        bannerTimeout = null;
+      }
     },
   };
 }

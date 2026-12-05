@@ -44,14 +44,33 @@ export class ThirdPersonCamera {
         if (this.onLockChange) this.onLockChange(this.isLocked);
       };
 
+      this._onPointerLockError = () => {
+        this.isLocked = false;
+        if (this.onLockError) this.onLockError();
+      };
+
       document.addEventListener('mousemove', this._onMouseMove);
       document.addEventListener('pointerlockchange', this._onPointerLockChange);
+      document.addEventListener('pointerlockerror', this._onPointerLockError);
     }
   }
 
   requestLock() {
-    if (this.usePointerLock) {
-      this.domElement.requestPointerLock();
+    if (!this.usePointerLock || !this.domElement?.requestPointerLock) {
+      return Promise.resolve(false);
+    }
+    try {
+      const result = this.domElement.requestPointerLock();
+      if (result && typeof result.then === 'function') {
+        return result.then(() => true).catch((err) => {
+          if (this.onLockError) this.onLockError(err);
+          return false;
+        });
+      }
+      return Promise.resolve(true);
+    } catch (err) {
+      if (this.onLockError) this.onLockError(err);
+      return Promise.resolve(false);
     }
   }
 
@@ -189,6 +208,7 @@ export class ThirdPersonCamera {
     if (this.usePointerLock) {
       document.removeEventListener('mousemove', this._onMouseMove);
       document.removeEventListener('pointerlockchange', this._onPointerLockChange);
+      document.removeEventListener('pointerlockerror', this._onPointerLockError);
     }
   }
 }

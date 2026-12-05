@@ -18,6 +18,10 @@ export class NetworkClient {
     this.simLossPct = 0;
     this.reconnectToken = null;
     this._pingInterval = null;
+    this._connectPromise = null;
+    this._connectTimeout = null;
+    this._connectReject = null;
+    this._pendingSendQueue = [];
     this.snapshots = [];
     this.latestSnapshot = null;
 
@@ -84,6 +88,20 @@ export class NetworkClient {
     }
   }
 
+  _clearPing() {
+    if (this._pingInterval) {
+      clearInterval(this._pingInterval);
+      this._pingInterval = null;
+    }
+  }
+
+  _clearConnectTimeout() {
+    if (this._connectTimeout) {
+      clearTimeout(this._connectTimeout);
+      this._connectTimeout = null;
+    }
+  }
+
   _stopWorker() {
     if (this.worker) {
       this.worker.terminate();
@@ -93,63 +111,142 @@ export class NetworkClient {
   }
 
   _stopWs() {
-    if (this._pingInterval) {
-      clearInterval(this._pingInterval);
-      this._pingInterval = null;
+    this._clearPing();
+    this._clearConnectTimeout();
+    this._pendingSendQueue.length = 0;
+    const oldWs = this.ws;
+    this.ws = null;
+    if (this._connectReject) {
+      const reject = this._connectReject;
+      this._connectReject = null;
+      this._connectPromise = null;
+      reject(new Error('WebSocket connection aborted'));
+    } else {
+      this._connectPromise = null;
     }
-    if (this.ws) {
-      this.ws.close();
-      this.ws = null;
+    if (oldWs) {
+      oldWs.onopen = null;
+      oldWs.onerror = null;
+      oldWs.onclose = null;
+      oldWs.onmessage = null;
+      if (oldWs.readyState === WebSocket.OPEN || oldWs.readyState === WebSocket.CONNECTING) {
+        oldWs.close();
+      }
     }
     this.connected = false;
   }
 
-  connect() {
+  connect(timeoutMs = 8000) {
     this._stopWorker();
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       return Promise.resolve();
+    }
+    if (this._connectPromise) {
+      return this._connectPromise;
+    }
+
+    // Clean up any stale socket in CLOSING/CLOSED state
+    if (this.ws) {
+      this._stopWs();
     }
 
     const proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
     const host = window.location.host || 'localhost:8080';
     const url =
-      import.meta.env.VITE_WS_URL ||
-      (import.meta.env.DEV ? `ws://${window.location.hostname || 'localhost'}:8080` : `${proto}${host}`);
+      import.meta.env?.VITE_WS_URL ||
+      (import.meta.env?.DEV ? `ws://${window.location.hostname || 'localhost'}:8080` : `${proto}${host}`);
 
-    return new Promise((resolve, reject) => {
+    this._connectPromise = new Promise((resolve, reject) => {
+      let settled = false;
       const ws = new WebSocket(url);
       this.ws = ws;
 
+      const finishResolve = () => {
+        if (settled) return;
+        settled = true;
+        this._clearConnectTimeout();
+        this._connectReject = null;
+        this._connectPromise = null;
+        resolve();
+      };
+
+      const finishReject = (err) => {
+        if (settled) return;
+        settled = true;
+        this._clearConnectTimeout();
+        this._connectReject = null;
+        this._connectPromise = null;
+        this._pendingSendQueue.length = 0;
+        reject(err);
+      };
+
+      this._connectReject = finishReject;
+
+      this._connectTimeout = setTimeout(() => {
+        if (this.ws !== ws) return;
+        if (ws.readyState !== WebSocket.OPEN) {
+          ws.onopen = null;
+          ws.onerror = null;
+          ws.onclose = null;
+          ws.onmessage = null;
+          try {
+            ws.close();
+          } catch {
+            // Ignore close errors
+          }
+          if (this.ws === ws) this.ws = null;
+          this.connected = false;
+          finishReject(new Error('Connection timed out connecting to ' + url));
+        }
+      }, timeoutMs);
+
       ws.onopen = () => {
+        if (this.ws !== ws) return;
         this.connected = true;
-        if (this._pingInterval) clearInterval(this._pingInterval);
+        this._clearPing();
         this._pingInterval = setInterval(() => {
-          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
             this._send({ type: 'ping', t: performance.now() });
           }
         }, 2000);
         if (this.onConnectionChange) this.onConnectionChange(true);
-        resolve();
+        finishResolve();
+        // Flush any non-input messages queued while CONNECTING
+        while (this._pendingSendQueue.length > 0 && this.ws === ws && ws.readyState === WebSocket.OPEN) {
+          this._send(this._pendingSendQueue.shift());
+        }
       };
 
       ws.onerror = () => {
-        if (!this.connected) {
-          reject(new Error('Could not connect to game server at ' + url));
+        if (this.ws !== ws) return;
+        if (!settled) {
+          finishReject(new Error('Could not connect to game server at ' + url));
         }
       };
 
       ws.onclose = () => {
-        if (this._pingInterval) {
-          clearInterval(this._pingInterval);
-          this._pingInterval = null;
-        }
+        if (this.ws !== ws) return;
+        this._clearPing();
+        this._clearConnectTimeout();
+        const wasConnected = this.connected;
         this.connected = false;
+        this.ws = null;
         this.roomCode = null;
-        if (this.onConnectionChange) this.onConnectionChange(false);
+        if (!settled) {
+          finishReject(new Error('WebSocket closed before opening (' + url + ')'));
+        }
+        if (wasConnected && this.onConnectionChange) {
+          this.onConnectionChange(false);
+        }
       };
 
-      ws.onmessage = (event) => this._handleMessage(event.data);
+      ws.onmessage = (event) => {
+        if (this.ws !== ws) return;
+        this._handleMessage(event.data);
+      };
     });
+
+    return this._connectPromise;
   }
 
   startSolo({ difficulty = 'pro', drill = null, preferredRole = 'att1', mode = 'classic', modifiers = {} } = {}) {
@@ -168,6 +265,12 @@ export class NetworkClient {
   }
 
   _send(obj) {
+    if (!this.isSolo && this.ws && this.ws.readyState === WebSocket.CONNECTING) {
+      if (obj.type !== 'input' && obj.type !== 'ping' && this._pendingSendQueue.length < 32) {
+        this._pendingSendQueue.push(obj);
+      }
+      return;
+    }
     const deliver = () => {
       if (this.isSolo && this.worker) {
         this.worker.postMessage(obj);
@@ -181,6 +284,18 @@ export class NetworkClient {
     } else {
       deliver();
     }
+  }
+
+  dispose() {
+    this._stopWs();
+    this._stopWorker();
+    this.snapshots.length = 0;
+    this.latestSnapshot = null;
+    this.onRoomState = null;
+    this.onError = null;
+    this.onQuickChat = null;
+    this.onEvent = null;
+    this.onConnectionChange = null;
   }
 
   async createRoom(preferredRole = null, playerName = null) {

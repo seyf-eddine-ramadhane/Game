@@ -615,4 +615,22 @@ export class Ball {
       if (this.velocity.y > 0) this.velocity.y = -this.velocity.y * 0.5;
     }
   }
+
+  dispose() {
+    if (this._disposed) return;
+    this._disposed = true;
+    for (const obj of [this.mesh, this.trailLine, this.marker]) {
+      if (!obj) continue;
+      obj.traverse((child) => {
+        if (child.geometry) child.geometry.dispose();
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        for (const m of mats) {
+          if (!m) continue;
+          if (m.map) m.map.dispose();
+          m.dispose();
+        }
+      });
+      if (obj.parent) obj.parent.remove(obj);
+    }
+  }
 }

@@ -566,6 +566,29 @@ export function createArena(scene) {
     }
   }
 
+  let disposed = false;
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    themeManager?.dispose?.();
+    const geos = new Set();
+    const mats = new Set();
+    arenaGroup.traverse((child) => {
+      if (child.geometry) geos.add(child.geometry);
+      const mList = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mList) {
+        if (m) mats.add(m);
+      }
+    });
+    for (const g of geos) g.dispose();
+    for (const m of mats) {
+      if (m.map) m.map.dispose();
+      if (m.emissiveMap) m.emissiveMap.dispose();
+      m.dispose();
+    }
+    if (arenaGroup.parent) arenaGroup.parent.remove(arenaGroup);
+  }
+
   return {
     arenaGroup,
     themeManager,
@@ -575,5 +598,6 @@ export function createArena(scene) {
     goalFrameMat: activeGoal.postMat,
     triggerNetRipple,
     update,
+    dispose,
   };
 }

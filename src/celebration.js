@@ -180,4 +180,23 @@ export class GoalCelebration {
     // Gentle hologram pulse & rotation
     this.hologram.rotation.y = Math.sin(this.elapsed * 1.2) * 0.25;
   }
+
+  dispose() {
+    if (this._disposed) return;
+    this._disposed = true;
+    this.stop();
+    const mats = new Set();
+    this.group.traverse((child) => {
+      if (child.geometry) child.geometry.dispose();
+      const mList = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mList) {
+        if (m) mats.add(m);
+      }
+    });
+    for (const m of mats) {
+      if (m.map) m.map.dispose();
+      m.dispose();
+    }
+    if (this.group.parent) this.group.parent.remove(this.group);
+  }
 }

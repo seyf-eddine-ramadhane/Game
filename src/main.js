@@ -28,14 +28,19 @@ if (loadingEl) {
 }
 
 let soloPaused = false;
-document.addEventListener('visibilitychange', () => {
+let contextLost = false;
+let cleanedUp = false;
+let rafId = null;
+
+const onVisibilityChange = () => {
   if (net.isSolo && document.hidden) {
     soloPaused = true;
     ui.showResumePrompt();
   } else if (!document.hidden) {
     soloPaused = false;
   }
-});
+};
+document.addEventListener('visibilitychange', onVisibilityChange);
 
 // Renderer
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -56,20 +61,53 @@ const menuCam = new THREE.PerspectiveCamera(62, getAspect(), 0.1, 200);
 let menuFlyAngle = 0;
 
 // Post-processing (soft bloom)
-const composer = new EffectComposer(renderer);
-const renderPass = new RenderPass(scene, cam);
-const bloomPass = new UnrealBloomPass(
-  new THREE.Vector2(window.innerWidth, window.innerHeight),
-  VISUALS.bloomStrength,
-  VISUALS.bloomRadius,
-  VISUALS.bloomThreshold
-);
-const outputPass = new OutputPass();
-const impactPass = createImpactPass();
-composer.addPass(renderPass);
-composer.addPass(bloomPass);
-composer.addPass(impactPass);
-composer.addPass(outputPass);
+let composer = null;
+let renderPass = null;
+let bloomPass = null;
+let outputPass = null;
+let impactPass = null;
+
+function disposePostProcessing() {
+  if (bloomPass) {
+    bloomPass.dispose?.();
+    bloomPass = null;
+  }
+  if (impactPass) {
+    impactPass.dispose?.();
+    impactPass = null;
+  }
+  if (outputPass) {
+    outputPass.dispose?.();
+    outputPass = null;
+  }
+  if (renderPass) {
+    renderPass.dispose?.();
+    renderPass = null;
+  }
+  if (composer) {
+    composer.dispose?.();
+    composer = null;
+  }
+}
+
+function buildPostProcessing() {
+  disposePostProcessing();
+  composer = new EffectComposer(renderer);
+  renderPass = new RenderPass(scene, cam);
+  bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(window.innerWidth, window.innerHeight),
+    VISUALS.bloomStrength,
+    VISUALS.bloomRadius,
+    VISUALS.bloomThreshold
+  );
+  outputPass = new OutputPass();
+  impactPass = createImpactPass();
+  composer.addPass(renderPass);
+  composer.addPass(bloomPass);
+  composer.addPass(impactPass);
+  composer.addPass(outputPass);
+}
+buildPostProcessing();
 
 // World, UI, Input & Network
 const {
@@ -81,6 +119,7 @@ const {
   goalFrameMat,
   triggerNetRipple,
   update: updateArena,
+  dispose: disposeArena,
 } = createArena(scene);
 const celebration = new GoalCelebration(scene, goalNetMat);
 const vfx = new VfxManager(scene);
@@ -151,12 +190,13 @@ const debugFootMarker = new THREE.Mesh(
 debugGroup.add(debugFootMarker);
 const _debugFootPos = new THREE.Vector3();
 
-window.addEventListener('keydown', (e) => {
+const onDebugToggleKeyDown = (e) => {
   if (e.code === 'KeyP' && !e.repeat && document.activeElement?.tagName !== 'INPUT') {
     debugEnabled = !debugEnabled;
     debugGroup.visible = debugEnabled;
   }
-});
+};
+window.addEventListener('keydown', onDebugToggleKeyDown);
 
 let lowGraphics = false;
 let graphicsQuality = 'high'; // 'low' | 'medium' | 'high'
@@ -169,6 +209,49 @@ let lastCountdownInt = -1;
 let hitStopTimer = 0;
 let inputSeq = 0;
 const pendingInputs = [];
+let lastReconciledSnapAt = 0;
+let keybindListening = false;
+let _replayYaw = 0;
+const _replayFwd = new THREE.Vector3();
+const _replayRight = new THREE.Vector3();
+const replayCamCtrl = {
+  getForwardXZ(out = _replayFwd) {
+    return out.set(-Math.sin(_replayYaw), 0, -Math.cos(_replayYaw)).normalize();
+  },
+  getRightXZ(out = _replayRight) {
+    return out.set(Math.cos(_replayYaw), 0, -Math.sin(_replayYaw)).normalize();
+  },
+};
+
+function mergeInputs(kb, gp) {
+  if (!inputManager.p2Connected) return kb;
+  const moveX = THREE.MathUtils.clamp(kb.moveX + gp.moveX, -1, 1);
+  const moveZ = THREE.MathUtils.clamp(kb.moveZ + gp.moveZ, -1, 1);
+  const kickCharging = kb.kickCharging || gp.kickCharging;
+  const kickChargeRatio = kb.kickCharging ? kb.kickChargeRatio : gp.kickChargeRatio;
+  const kickReleaseRatio = kb.kickReleaseRatio !== null ? kb.kickReleaseRatio : gp.kickReleaseRatio;
+  return {
+    moveX,
+    moveZ,
+    sprint: kb.sprint || gp.sprint,
+    burstTriggered: kb.burstTriggered || gp.burstTriggered,
+    dribbleStance: kb.dribbleStance || gp.dribbleStance,
+    dribbleMoveTriggered: kb.dribbleMoveTriggered || gp.dribbleMoveTriggered,
+    kickCharging,
+    kickChargeRatio,
+    kickReleaseRatio,
+    lobModifier: kb.lobModifier || gp.lobModifier,
+    shortPassTriggered: kb.shortPassTriggered || gp.shortPassTriggered,
+    callTriggered: kb.callTriggered || gp.callTriggered,
+    slideTriggered: kb.slideTriggered || gp.slideTriggered,
+    grabThrowTriggered: kb.grabThrowTriggered || gp.grabThrowTriggered,
+    roleSwapTriggered: kb.roleSwapTriggered || gp.roleSwapTriggered,
+    skillTriggered: kb.skillTriggered || gp.skillTriggered,
+    quickChatMessage: kb.quickChatMessage || gp.quickChatMessage,
+    snapTriggered: kb.snapTriggered || gp.snapTriggered,
+    debugKickTriggered: kb.debugKickTriggered,
+  };
+}
 
 function lerpAngle(a, b, t) {
   let diff = b - a;
@@ -367,6 +450,13 @@ ui.setHandlers({
   onKeybindsChange: (binds) => {
     inputManager.setKeybinds(binds);
   },
+  onKeybindListeningChange: (listening) => {
+    keybindListening = listening;
+    inputManager.setGameplayBlocked(listening || ui.isOverlayVisible());
+  },
+  onOverlayChange: (visible) => {
+    inputManager.setGameplayBlocked(visible || keybindListening);
+  },
   onSwapRole: (targetRole) => {
     net.swapRole(targetRole);
   },
@@ -376,6 +466,14 @@ ui.setHandlers({
       net.startMatch();
     }
     ui.hideOverlay();
+  },
+  onResume: async () => {
+    soloPaused = false;
+    ui.hideOverlay();
+    const locked = await camCtrl.requestLock();
+    if (!locked && (serverMatchState === 'PLAYING' || serverMatchState === 'COUNTDOWN')) {
+      ui.showResumePrompt('Pointer lock blocked — click Resume Match');
+    }
   },
   onThemeChange: (themeName) => {
     themeManager.applyTheme(themeName);
@@ -415,7 +513,15 @@ camCtrl.onLockChange = (locked) => {
   }
 };
 
-window.addEventListener('keydown', (e) => {
+camCtrl.onLockError = () => {
+  if (serverMatchState === 'PLAYING' || serverMatchState === 'COUNTDOWN') {
+    ui.showResumePrompt('Pointer lock unavailable — click Resume Match');
+  }
+};
+
+inputManager.setGameplayBlocked(ui.isOverlayVisible());
+
+const onGlobalKeyDown = (e) => {
   if (e.code === 'Backspace' && tutorial.active) {
     tutorial.stop(true);
     ui.updateTutorial(null);
@@ -424,24 +530,58 @@ window.addEventListener('keydown', (e) => {
     replay.stop();
     ui.setReplayVisible(false);
   }
-});
+};
+window.addEventListener('keydown', onGlobalKeyDown);
 
-window.addEventListener('resize', () => {
+const onResize = () => {
   const aspect = getAspect();
   cam.aspect = aspect;
   cam.updateProjectionMatrix();
   replayCam.aspect = aspect;
   replayCam.updateProjectionMatrix();
+  menuCam.aspect = aspect;
+  menuCam.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
-  composer.setSize(window.innerWidth, window.innerHeight);
-});
+  if (composer) composer.setSize(window.innerWidth, window.innerHeight);
+};
+window.addEventListener('resize', onResize);
+
+const onWebglContextLost = (e) => {
+  e.preventDefault();
+  contextLost = true;
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+  ui.setError('Graphics context lost — waiting for GPU recovery...');
+};
+
+const onWebglContextRestored = () => {
+  contextLost = false;
+  try {
+    buildPostProcessing();
+    onResize();
+    ui.setError('');
+    if (!cleanedUp && rafId === null) {
+      rafId = requestAnimationFrame(animate);
+    }
+  } catch (err) {
+    ui.setError(`Graphics recovery failed: ${err?.message || err}`);
+  }
+};
+renderer.domElement.addEventListener('webglcontextlost', onWebglContextLost, false);
+renderer.domElement.addEventListener('webglcontextrestored', onWebglContextRestored, false);
 
 const clock = new THREE.Clock();
 const _rollAxis = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 
 function animate() {
-  requestAnimationFrame(animate);
+  if (cleanedUp || contextLost) {
+    rafId = null;
+    return;
+  }
+  rafId = requestAnimationFrame(animate);
   if (soloPaused) return;
   const dt = Math.min(clock.getDelta(), 0.05);
 
@@ -450,7 +590,16 @@ function animate() {
 
   ui.setPing(net.isSolo ? 0 : net.pingMs);
 
-  const p1Input = inputManager.getP1Input();
+  const kbInput = inputManager.getP1Input();
+  const gpInput = inputManager.getP2Input();
+  const p1Input = mergeInputs(kbInput, gpInput);
+  if (
+    inputManager.p2Connected &&
+    (gpInput.lookX !== 0 || gpInput.lookY !== 0) &&
+    (serverMatchState === 'PLAYING' || serverMatchState === 'COUNTDOWN')
+  ) {
+    camCtrl.applyStickLook(gpInput.lookX, gpInput.lookY, dt);
+  }
   const snap = net.latestSnapshot;
 
   if (p1Input.quickChatMessage && net.roomCode) {
@@ -577,7 +726,21 @@ function animate() {
     }
 
     inputSeq += 1;
-    pendingInputs.push({ seq: inputSeq, dt });
+    pendingInputs.push({
+      seq: inputSeq,
+      dt,
+      yaw: camCtrl.yaw,
+      moveX: p1Input.moveX,
+      moveZ: p1Input.moveZ,
+      sprint: p1Input.sprint,
+      burstTriggered: p1Input.burstTriggered,
+      dribbleStance: p1Input.dribbleStance,
+      dribbleMoveTriggered: p1Input.dribbleMoveTriggered,
+      slideTriggered: p1Input.slideTriggered,
+      kickReleaseRatio: null,
+      shortPassTriggered: false,
+      grabThrowTriggered: false,
+    });
     if (pendingInputs.length > 60) pendingInputs.shift();
     net.sendInput({
       seq: inputSeq,
@@ -649,21 +812,49 @@ function animate() {
         }
 
         const auth = snap.entities[myRole];
-        if (auth) {
+        if (auth && snap.receivedAt !== lastReconciledSnapAt) {
+          lastReconciledSnapAt = snap.receivedAt;
           while (pendingInputs.length > 0 && pendingInputs[0].seq <= (auth.lastSeq || 0)) {
             pendingInputs.shift();
           }
-          const err = Math.hypot(auth.x - myEnt.position.x, auth.z - myEnt.position.z);
-          const slack = 0.22 + pendingInputs.length * 0.08;
-          if (err > 2.2) {
-            myEnt.position.set(auth.x, auth.y, auth.z);
-          } else if (err > slack) {
-            myEnt.position.x = THREE.MathUtils.lerp(myEnt.position.x, auth.x, Math.min(1, 10 * dt));
-            myEnt.position.y = THREE.MathUtils.lerp(myEnt.position.y, auth.y, Math.min(1, 12 * dt));
-            myEnt.position.z = THREE.MathUtils.lerp(myEnt.position.z, auth.z, Math.min(1, 10 * dt));
+          const prevX = myEnt.position.x;
+          const prevY = myEnt.position.y;
+          const prevZ = myEnt.position.z;
+
+          myEnt.position.set(auth.x, auth.y, auth.z);
+          myEnt.velocity.set(auth.vx || 0, myEnt.velocity.y, auth.vz || 0);
+          myEnt.mesh.rotation.y = auth.rotY;
+          myEnt.stamina = auth.stamina ?? myEnt.stamina;
+          myEnt.burstTimer = auth.burstTimer || 0;
+          myEnt.dribbleStance = Boolean(auth.dribbleStance);
+          if (myRole === 'gk') {
+            myEnt.holdingBall = Boolean(auth.holdingBall);
+            myEnt.diveTimer = auth.diveTimer || 0;
+            myEnt.diveCooldown = auth.diveCooldown || 0;
+            myEnt.slideTimer = auth.slideTimer || 0;
+          }
+
+          for (let i = 0; i < pendingInputs.length; i++) {
+            const pi = pendingInputs[i];
+            _replayYaw = pi.yaw;
+            if (myRole === 'gk') {
+              entities.gk.updateHuman(pi, replayCamCtrl, ball, raycastTargets, pi.dt);
+            } else {
+              myEnt.update(pi, replayCamCtrl, pi.dt);
+            }
+          }
+
+          const err = Math.hypot(myEnt.position.x - prevX, myEnt.position.z - prevZ);
+          if (err <= 0.04) {
+            myEnt.position.set(prevX, prevY, prevZ);
+          } else if (err <= 1.8) {
+            myEnt.position.x = THREE.MathUtils.lerp(prevX, myEnt.position.x, 0.45);
+            myEnt.position.y = THREE.MathUtils.lerp(prevY, myEnt.position.y, 0.55);
+            myEnt.position.z = THREE.MathUtils.lerp(prevZ, myEnt.position.z, 0.45);
           }
         }
       } else if (myEnt && snap.entities[myRole]) {
+        pendingInputs.length = 0;
         const auth = snap.entities[myRole];
         myEnt.position.set(auth.x, auth.y, auth.z);
         myEnt.mesh.rotation.y = auth.rotY;
@@ -882,11 +1073,66 @@ function animate() {
     menuCam.lookAt(0, 1.0, -4);
   }
   renderPass.camera = activeCam;
-  if (graphicsQuality === 'low' || graphicsQuality === 'medium') {
+  if (graphicsQuality === 'low' || graphicsQuality === 'medium' || !composer) {
     renderer.render(scene, activeCam);
   } else {
     composer.render();
   }
+}
+
+export function cleanupGame() {
+  if (cleanedUp) return;
+  cleanedUp = true;
+
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+  window.removeEventListener('keydown', onDebugToggleKeyDown);
+  window.removeEventListener('keydown', onGlobalKeyDown);
+  window.removeEventListener('resize', onResize);
+  window.removeEventListener('beforeunload', cleanupGame);
+  renderer.domElement.removeEventListener('webglcontextlost', onWebglContextLost, false);
+  renderer.domElement.removeEventListener('webglcontextrestored', onWebglContextRestored, false);
+
+  inputManager.dispose();
+  camCtrl.dispose();
+  net.dispose();
+  soundFX.dispose();
+  ui.dispose();
+
+  entities.att1.dispose();
+  entities.att2.dispose();
+  entities.gk.dispose();
+  ball.dispose();
+  vfx.dispose();
+  celebration.dispose();
+  disposeArena();
+
+  linkGeo.dispose();
+  linkMat.dispose();
+  scene.remove(attackerLinkLine);
+
+  debugRadiusRing.geometry.dispose();
+  debugRadiusRing.material.dispose();
+  debugPassGeo.dispose();
+  debugPassLine.material.dispose();
+  debugFootMarker.geometry.dispose();
+  debugFootMarker.material.dispose();
+  scene.remove(debugGroup);
+
+  disposePostProcessing();
+  renderer.dispose();
+  if (renderer.domElement.parentNode) {
+    renderer.domElement.parentNode.removeChild(renderer.domElement);
+  }
+}
+
+window.addEventListener('beforeunload', cleanupGame);
+if (typeof window !== 'undefined') {
+  window.__rematchCleanup = cleanupGame;
 }
 
 const urlRoom = new URLSearchParams(window.location.search).get('room');

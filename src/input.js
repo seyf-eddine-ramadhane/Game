@@ -35,6 +35,8 @@ export class InputManager {
     this._p1Charging = false;
     this._p1ChargeStart = 0;
     this._p1ReleasedChargeRatio = null;
+    this._gameplayBlocked = false;
+    this._disposed = false;
 
     // P2 gamepad edge & charge tracking
     this._p2PrevSprint = false;
@@ -43,12 +45,25 @@ export class InputManager {
     this._p2PrevShortPass = false;
     this._p2PrevCall = false;
     this._p2PrevSnap = false;
+    this._p2PrevSlide = false;
+    this._p2PrevGrabThrow = false;
+    this._p2PrevRoleSwap = false;
+    this._p2PrevSkillLeft = false;
+    this._p2PrevSkillRight = false;
     this._p2Charging = false;
     this._p2ChargeStart = 0;
     this.p2Connected = false;
 
+    this._isEditableTarget = (target) => {
+      const el = target || document.activeElement;
+      if (!el) return false;
+      const tag = el.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
+    };
+
     this._onKeyDown = (e) => {
       if (e.repeat) return;
+      if (this._gameplayBlocked || this._isEditableTarget(e.target)) return;
       this.keys.add(e.code);
 
       if (e.code === this.binds.sprint || e.code === 'ShiftRight') {
@@ -126,15 +141,68 @@ export class InputManager {
       e.preventDefault();
     };
 
+    this._onBlur = () => {
+      this._resetInputState();
+    };
+
+    this._onGamepadConnected = () => {
+      this.p2Connected = true;
+    };
+
+    this._onGamepadDisconnected = () => {
+      this._resetGamepadState();
+    };
+
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
     window.addEventListener('mousedown', this._onMouseDown);
     window.addEventListener('mouseup', this._onMouseUp);
     window.addEventListener('contextmenu', this._onContextMenu);
-    window.addEventListener('blur', () => {
-      this.keys.clear();
-      this._p1Charging = false;
-    });
+    window.addEventListener('blur', this._onBlur);
+    window.addEventListener('gamepadconnected', this._onGamepadConnected);
+    window.addEventListener('gamepaddisconnected', this._onGamepadDisconnected);
+  }
+
+  _resetInputState() {
+    this.keys.clear();
+    this._p1Charging = false;
+    this._p1ChargeStart = 0;
+    this._p1ReleasedChargeRatio = null;
+    this._p1BurstQueued = false;
+    this._p1DribbleMoveQueued = false;
+    this._p1SnapQueued = false;
+    this._p1DebugKickQueued = false;
+    this._p1ShortPassQueued = false;
+    this._p1CallQueued = false;
+    this._p1SlideQueued = false;
+    this._p1GrabThrowQueued = false;
+    this._p1RoleSwapQueued = false;
+    this._p1SkillQueued = null;
+    this._p1QuickChatQueued = null;
+  }
+
+  _resetGamepadState() {
+    this.p2Connected = false;
+    this._p2Charging = false;
+    this._p2ChargeStart = 0;
+    this._p2PrevSprint = false;
+    this._p2PrevDribbleMove = false;
+    this._p2PrevShortPass = false;
+    this._p2PrevCall = false;
+    this._p2PrevSnap = false;
+    this._p2PrevSlide = false;
+    this._p2PrevGrabThrow = false;
+    this._p2PrevRoleSwap = false;
+    this._p2PrevSkillLeft = false;
+    this._p2PrevSkillRight = false;
+  }
+
+  setGameplayBlocked(blocked) {
+    const next = Boolean(blocked);
+    if (next && !this._gameplayBlocked) {
+      this._resetInputState();
+    }
+    this._gameplayBlocked = next;
   }
 
   setKeybinds(newBinds) {
@@ -230,7 +298,7 @@ export class InputManager {
     this.p2Connected = Boolean(pad);
 
     if (!pad) {
-      this._p2Charging = false;
+      this._resetGamepadState();
       return {
         moveX: 0,
         moveZ: 0,
@@ -246,6 +314,11 @@ export class InputManager {
         lobModifier: false,
         shortPassTriggered: false,
         callTriggered: false,
+        slideTriggered: false,
+        grabThrowTriggered: false,
+        roleSwapTriggered: false,
+        skillTriggered: null,
+        quickChatMessage: null,
         snapTriggered: false,
       };
     }
@@ -313,6 +386,32 @@ export class InputManager {
     const snapTriggered = snapPressed && !this._p2PrevSnap;
     this._p2PrevSnap = snapPressed;
 
+    // Slide tackle (GK): D-pad Down (13)
+    const slidePressed = isPressed(pad.buttons[13]);
+    const slideTriggered = slidePressed && !this._p2PrevSlide;
+    this._p2PrevSlide = slidePressed;
+
+    // Grab / Throw (GK): D-pad Up (12)
+    const grabThrowPressed = isPressed(pad.buttons[12]);
+    const grabThrowTriggered = grabThrowPressed && !this._p2PrevGrabThrow;
+    this._p2PrevGrabThrow = grabThrowPressed;
+
+    // Role swap: View / Back (8)
+    const roleSwapPressed = isPressed(pad.buttons[8]);
+    const roleSwapTriggered = roleSwapPressed && !this._p2PrevRoleSwap;
+    this._p2PrevRoleSwap = roleSwapPressed;
+
+    // Skill moves: D-pad Left (14) = stepover, D-pad Right (15) = roulette
+    const skillLeftPressed = isPressed(pad.buttons[14]);
+    const skillRightPressed = isPressed(pad.buttons[15]);
+    let skillTriggered = null;
+    if (skillLeftPressed && !this._p2PrevSkillLeft) skillTriggered = 'stepover';
+    else if (skillRightPressed && !this._p2PrevSkillRight) skillTriggered = 'roulette';
+    this._p2PrevSkillLeft = skillLeftPressed;
+    this._p2PrevSkillRight = skillRightPressed;
+
+    const quickChatMessage = null;
+
     return {
       moveX,
       moveZ,
@@ -338,10 +437,17 @@ export class InputManager {
   }
 
   dispose() {
+    if (this._disposed) return;
+    this._disposed = true;
+    this._resetInputState();
+    this._resetGamepadState();
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
     window.removeEventListener('mousedown', this._onMouseDown);
     window.removeEventListener('mouseup', this._onMouseUp);
     window.removeEventListener('contextmenu', this._onContextMenu);
+    window.removeEventListener('blur', this._onBlur);
+    window.removeEventListener('gamepadconnected', this._onGamepadConnected);
+    window.removeEventListener('gamepaddisconnected', this._onGamepadDisconnected);
   }
 }

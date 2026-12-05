@@ -106,15 +106,15 @@ class AudioEngine {
   }
 
   _bindUnlockGesture() {
-    const unlock = () => {
+    this._unlockHandler = () => {
       this._ensureCtx();
       if (this.ctx && this.ctx.state === 'suspended') {
         this.ctx.resume();
       }
       this.unlocked = true;
     };
-    window.addEventListener('pointerdown', unlock, { once: true });
-    window.addEventListener('keydown', unlock, { once: true });
+    window.addEventListener('pointerdown', this._unlockHandler, { once: true });
+    window.addEventListener('keydown', this._unlockHandler, { once: true });
   }
 
   _ensureCtx() {
@@ -628,6 +628,37 @@ class AudioEngine {
     osc.connect(gain).connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.065);
+  }
+
+  dispose() {
+    if (this._disposed) return;
+    this._disposed = true;
+    if (this._unlockHandler) {
+      window.removeEventListener('pointerdown', this._unlockHandler);
+      window.removeEventListener('keydown', this._unlockHandler);
+      this._unlockHandler = null;
+    }
+    if (this.musicTimer) {
+      clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+    try {
+      this.crowdSource?.stop?.();
+    } catch {
+      // Ignore
+    }
+    try {
+      this.droneOsc?.stop?.();
+    } catch {
+      // Ignore
+    }
+    if (this.ctx) {
+      const ctx = this.ctx;
+      this.ctx = null;
+      ctx.close().catch(() => {});
+    }
+    this.musicStarted = false;
+    this.unlocked = false;
   }
 }
 

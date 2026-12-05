@@ -458,4 +458,20 @@ export class Goalkeeper {
       ball.afterTouchTimer = 0;
     }
   }
+
+  dispose() {
+    if (this._disposed) return;
+    this._disposed = true;
+    this.character?.dispose?.();
+    this.mesh.traverse((child) => {
+      if (child.geometry) child.geometry.dispose();
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mats) {
+        if (!m) continue;
+        if (m.map) m.map.dispose();
+        m.dispose();
+      }
+    });
+    if (this.mesh.parent) this.mesh.parent.remove(this.mesh);
+  }
 }

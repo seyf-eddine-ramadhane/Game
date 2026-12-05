@@ -201,4 +201,21 @@ export class VfxManager {
       }
     }
   }
+
+  dispose() {
+    if (this._disposed) return;
+    this._disposed = true;
+    for (const inst of [this.sparksMesh, this.dustMesh]) {
+      if (!inst) continue;
+      if (inst.geometry) inst.geometry.dispose();
+      if (inst.material) inst.material.dispose();
+      if (inst.parent) inst.parent.remove(inst);
+    }
+    for (const r of this.rings) {
+      if (r.mesh.geometry) r.mesh.geometry.dispose();
+      if (r.mat) r.mat.dispose();
+      if (r.mesh.parent) r.mesh.parent.remove(r.mesh);
+    }
+    this.rings.length = 0;
+  }
 }
