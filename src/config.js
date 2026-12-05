@@ -376,3 +376,47 @@ export const CELEBRATION = {
   netGlowIntensity: 2.2,
   replayPushInDist: 5.5,
 };
+
+
+export const GRAPHICS_PRESETS = {
+  low: {
+    pixelRatio: 1.0,
+    shadows: false,
+    shadowMapSize: 512,
+    bloom: false,
+    bloomStrength: 0,
+    fog: false,
+    particles: false,
+  },
+  medium: {
+    pixelRatio: 1.25,
+    shadows: true,
+    shadowMapSize: 1024,
+    bloom: true,
+    bloomStrength: 0.34,
+    fog: true,
+    particles: true,
+  },
+  high: {
+    pixelRatio: 1.75,
+    shadows: true,
+    shadowMapSize: 2048,
+    bloom: true,
+    bloomStrength: 0.48,
+    fog: true,
+    particles: true,
+  },
+  ultra: {
+    pixelRatio: 2.0,
+    shadows: true,
+    shadowMapSize: 2048,
+    bloom: true,
+    bloomStrength: 0.52,
+    fog: true,
+    particles: true,
+  },
+};
+
+export const NETWORK = {
+  inputSendHz: 60, // Cap client->server input rate (well under 90 msg/s server limit)
+};

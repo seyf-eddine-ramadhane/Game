@@ -85,6 +85,7 @@ export function createUI(container) {
     <div>On Target: <strong id="dbg-target">NO</strong></div>
     <div>Save: <strong id="dbg-save">NO</strong></div>
     <div id="dbg-zone">Zone: (0, -17) R=5.5m</div>
+    <div id="dbg-perf">FPS: 60 | Calls: 0 | Tris: 0</div>
   `;
 
   const circumference = 2 * Math.PI * 24;
@@ -375,6 +376,17 @@ export function createUI(container) {
   const dbgTarget = debugOverlay.querySelector('#dbg-target');
   const dbgSave = debugOverlay.querySelector('#dbg-save');
   const dbgZone = debugOverlay.querySelector('#dbg-zone');
+  const dbgPerf = debugOverlay.querySelector('#dbg-perf');
+
+  // Dirty-check caches to avoid redundant DOM writes every frame
+  let _lastGoals = -1;
+  let _lastSaves = -1;
+  let _lastTimerSec = -1;
+  let _lastStaminaPct = -1;
+  let _lastPowerKey = '';
+  let _lastStatsKey = '';
+  let _lastDebugKey = '';
+  let _lastPerfKey = '';
 
   // Load saved prefs, name, and keybinds
   let feelPrefs = {
@@ -953,11 +965,19 @@ export function createUI(container) {
       reticle.classList.toggle('active', locked);
     },
     setScore(goals, saves = null) {
-      scoreEl.textContent = String(goals);
-      if (saves !== null) savesEl.textContent = String(saves);
+      if (goals !== _lastGoals) {
+        _lastGoals = goals;
+        scoreEl.textContent = String(goals);
+      }
+      if (saves !== null && saves !== _lastSaves) {
+        _lastSaves = saves;
+        savesEl.textContent = String(saves);
+      }
     },
     setTimer(seconds) {
       const s = Math.max(0, Math.ceil(seconds));
+      if (s === _lastTimerSec) return;
+      _lastTimerSec = s;
       const mins = Math.floor(s / 60);
       const secs = s % 60;
       timerEl.textContent = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
@@ -985,16 +1005,30 @@ export function createUI(container) {
     },
     updateStamina(ratio) {
       const clamped = Math.max(0, Math.min(1, ratio));
+      const pct = Math.round(clamped * 100);
+      if (pct === _lastStaminaPct) return;
+      _lastStaminaPct = pct;
       staminaRing.style.strokeDashoffset = String(circumference * (1 - clamped));
-      barLabelEl.textContent = `${Math.round(clamped * 100)}%`;
+      barLabelEl.textContent = `${pct}%`;
     },
     updatePower(charging, ratio, isLob) {
+      const pct = Math.round(ratio * 100);
+      const key = `${charging ? 1 : 0}|${pct}|${isLob ? 1 : 0}`;
+      if (key === _lastPowerKey) return;
+      _lastPowerKey = key;
       powerWrap.classList.toggle('active', charging);
       powerWrap.classList.toggle('lob', isLob);
-      powerFill.style.width = `${Math.round(ratio * 100)}%`;
+      powerFill.style.width = `${pct}%`;
       powerLabel.textContent = isLob ? 'LOB' : 'POWER';
     },
     updateStatsHud(stats = [], yourPlayerId = null) {
+      let key = `${yourPlayerId || ''}:`;
+      for (let i = 0; i < stats.length; i++) {
+        const s = stats[i];
+        key += `${s.playerId},${s.role},${s.goals},${s.saves};`;
+      }
+      if (key === _lastStatsKey) return;
+      _lastStatsKey = key;
       statsHud.innerHTML = stats
         .map(
           (s) => `
@@ -1008,11 +1042,23 @@ export function createUI(container) {
         )
         .join('');
     },
-    updateDebug(shot, zoneBoundsText) {
-      dbgShot.textContent = shot?.active ? `YES (${shot.shooterId || ''})` : 'NO';
-      dbgTarget.textContent = shot?.onTarget ? 'YES' : 'NO';
-      dbgSave.textContent = shot?.saved ? 'YES' : 'NO';
-      if (zoneBoundsText) dbgZone.textContent = zoneBoundsText;
+    updateDebug(shot, zoneBoundsText, perfStats = null) {
+      if (!debugOverlay.classList.contains('visible')) return;
+      const key = `${shot?.active ? shot.shooterId || 1 : 0}|${shot?.onTarget ? 1 : 0}|${shot?.saved ? 1 : 0}|${zoneBoundsText || ''}`;
+      if (key !== _lastDebugKey) {
+        _lastDebugKey = key;
+        dbgShot.textContent = shot?.active ? `YES (${shot.shooterId || ''})` : 'NO';
+        dbgTarget.textContent = shot?.onTarget ? 'YES' : 'NO';
+        dbgSave.textContent = shot?.saved ? 'YES' : 'NO';
+        if (zoneBoundsText) dbgZone.textContent = zoneBoundsText;
+      }
+      if (perfStats) {
+        const pKey = `${perfStats.fps}|${perfStats.calls}|${perfStats.triangles}|${perfStats.geometries}|${perfStats.textures}`;
+        if (pKey !== _lastPerfKey) {
+          _lastPerfKey = pKey;
+          dbgPerf.textContent = `FPS: ${perfStats.fps} (${perfStats.frameMs}ms) | Calls: ${perfStats.calls} | Tris: ${perfStats.triangles} | Geo: ${perfStats.geometries} | Tex: ${perfStats.textures}`;
+        }
+      }
     },
     updateTutorial(step) {
       if (!step) {

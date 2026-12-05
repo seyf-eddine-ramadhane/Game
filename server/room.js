@@ -52,7 +52,60 @@ export class Room {
     this._pendingEvents = [];
     this._replayBuffer = [];
     this._tickCount = 0;
-    this._interval = setInterval(() => this.tick(1 / 60), 1000 / 60);
+    this._disposed = false;
+    this._schedulerTimer = null;
+    this._prevStepTime = performance.now();
+    this._accumulator = 0;
+    this._perf = {
+      ticks: 0,
+      totalTickMs: 0,
+      maxTickMs: 0,
+      catchUpSteps: 0,
+      snapshotsSent: 0,
+    };
+    this._startScheduler();
+  }
+
+  _startScheduler() {
+    if (this._disposed || this._schedulerTimer) return;
+    const STEP = 1 / 60;
+    const MAX_CATCHUP = 3;
+    this._prevStepTime = performance.now();
+    this._accumulator = 0;
+    this._schedulerTimer = setInterval(() => {
+      if (this._disposed) return;
+      const now = performance.now();
+      const frameTime = Math.min((now - this._prevStepTime) / 1000, 0.1);
+      this._prevStepTime = now;
+      this._accumulator += frameTime;
+
+      let steps = 0;
+      while (this._accumulator >= STEP && steps < MAX_CATCHUP) {
+        const t0 = performance.now();
+        this.tick(STEP);
+        const dtMs = performance.now() - t0;
+        this._perf.ticks += 1;
+        this._perf.totalTickMs += dtMs;
+        if (dtMs > this._perf.maxTickMs) this._perf.maxTickMs = dtMs;
+        this._accumulator -= STEP;
+        steps += 1;
+      }
+      if (steps > 1) this._perf.catchUpSteps += steps - 1;
+      if (this._accumulator > STEP * MAX_CATCHUP) {
+        this._accumulator = 0;
+      }
+    }, 1000 / 60);
+  }
+
+  getPerfStats() {
+    const t = this._perf.ticks || 1;
+    return {
+      ticks: this._perf.ticks,
+      avgTickMs: Number((this._perf.totalTickMs / t).toFixed(4)),
+      maxTickMs: Number(this._perf.maxTickMs.toFixed(4)),
+      catchUpSteps: this._perf.catchUpSteps,
+      snapshotsSent: this._perf.snapshotsSent,
+    };
   }
 
   _ensureStats(playerId) {
@@ -598,6 +651,7 @@ export class Room {
       events,
     });
 
+    this._perf.snapshotsSent += 1;
     for (const role of ROLES) {
       const client = this.slots[role];
       if (client && client.ws.readyState === 1) {
@@ -621,6 +675,11 @@ export class Room {
   }
 
   dispose() {
-    clearInterval(this._interval);
+    if (this._disposed) return;
+    this._disposed = true;
+    if (this._schedulerTimer) {
+      clearInterval(this._schedulerTimer);
+      this._schedulerTimer = null;
+    }
   }
 }

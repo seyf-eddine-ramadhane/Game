@@ -72,6 +72,7 @@ export class Goalkeeper {
     this._forward = new THREE.Vector3();
     this._right = new THREE.Vector3();
     this._facing = new THREE.Vector3();
+    this._actionDir = new THREE.Vector3();
 
     // Catch-window visual indicator ring (cyan during catch window, amber on parry-only)
     this.catchRingMat = new THREE.MeshBasicMaterial({
@@ -160,7 +161,7 @@ export class Goalkeeper {
     if (this.diveCooldown > 0 || this.diveTimer > 0 || this.slideTimer > 0 || this.holdingBall) {
       return false;
     }
-    const dir = dirXZ.clone().setY(0);
+    const dir = this._actionDir.copy(dirXZ).setY(0);
     if (dir.lengthSq() < 0.001) {
       this.getFacingXZ(dir);
     } else {
@@ -182,7 +183,7 @@ export class Goalkeeper {
     if (this.slideCooldown > 0 || this.slideTimer > 0 || this.diveTimer > 0 || this.holdingBall) {
       return false;
     }
-    const dir = dirXZ.clone().setY(0);
+    const dir = this._actionDir.copy(dirXZ).setY(0);
     if (dir.lengthSq() < 0.001) {
       this.getFacingXZ(dir);
     } else {

@@ -62,3 +62,11 @@
 - **Camera (`src/camera.js`):** Smoothed `snapToBall` interpolation and added analytic board-boundary collision avoidance (zero allocations).
 - **Visuals & Character Posing (`src/ball.js`, `src/keeper.js`, `src/characterRig.js`, `src/arena.js`, `src/main.js`):** Upgraded ball trail to a tapered triangle-strip ribbon, added after-touch directional curve arrow (`curveArrow`), replaced 1px attacker link line with a cylinder beam, added keeper catch-window ring & glove highlight, added torso/head aim look-at and keeper ball-cradling pose, dimmed the `+Z` decorative goal backdrop, and wired server-recorded `replayFrames` into `ReplayManager`.
 - **HUD & Reconnect UX (`src/ui.js`, `src/style.css`, `src/main.js`):** Made `debugOverlay` hidden by default (`F3` toggle), added gamepad-aware contextual control hints, added `1366×768` / `1280×720` responsive HUD rules, and added an in-match disconnect/auto-reconnect recovery overlay.
+
+
+## Performance & Code Architecture Improvements
+- **Rendering & Graphics Presets (`src/config.js`, `src/renderPipeline.js`, `src/main.js`):** Centralized `GRAPHICS_PRESETS` (`low`, `medium`, `high`, `ultra`) with dynamic pixel ratio caps (`1.0`–`2.0`), shadow map resolution & disposal, configurable bloom, and `RenderPipeline.getStats()` (`renderer.info` + FPS) surfaced in `F3` debug overlay.
+- **Client Loop & Network Rate Separation (`src/main.js`, `src/config.js`):** Decoupled rendered frame rate from network input transmission (`NETWORK.inputSendHz = 60`), accumulating one-shot actions across frames so 120Hz/144Hz displays stay under the server's `90 msg/s` rate limit without dropping inputs. Added `clock.getDelta()` reset on `visibilitychange`.
+- **HUD Dirty-Checking (`src/ui.js`):** Cached previous values for `setScore`, `setTimer`, `updateStamina`, `updatePower`, `updateStatsHud`, and `updateDebug` to eliminate redundant DOM writes/rebuilds per frame.
+- **Server Fixed-Timestep Scheduler (`server/room.js`):** Replaced raw `setInterval` ticking with a monotonic `performance.now()` fixed-timestep (`1/60s`) accumulator capped at `MAX_CATCHUP = 3` steps and added `getPerfStats()` diagnostics.
+- **GC & Architecture (`src/keeper.js`, `src/renderPipeline.js`):** Eliminated per-dive/slide `Vector3.clone()` in `Goalkeeper` and extracted WebGL/post-processing lifecycle into `RenderPipeline`.

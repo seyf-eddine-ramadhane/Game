@@ -1,20 +1,16 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { createArena } from './arena.js';
 import { soundFX } from './audio.js';
 import { Ball } from './ball.js';
 import { ThirdPersonCamera } from './camera.js';
 import { GoalCelebration } from './celebration.js';
-import { BALL, BALL_VFX, CAMERA, CELEBRATION, COLORS, COSMETICS, FEEL, GOAL_ZONE, JUICE, KEEPER, MATCH, PASS_CHAIN, PLAYER, POSSESSION, VISUALS } from './config.js';
+import { BALL, BALL_VFX, CAMERA, CELEBRATION, COLORS, COSMETICS, FEEL, GOAL_ZONE, GRAPHICS_PRESETS, JUICE, KEEPER, MATCH, NETWORK, PASS_CHAIN, PLAYER, POSSESSION, VISUALS } from './config.js';
 import { InputManager } from './input.js';
 import { Goalkeeper } from './keeper.js';
 import { NetworkClient } from './net.js';
 import { Player } from './player.js';
-import { createImpactPass } from './postfx.js';
 import { ProgressionManager } from './progression.js';
+import { RenderPipeline } from './renderPipeline.js';
 import { ReplayManager } from './replay.js';
 import { TutorialManager } from './tutorial.js';
 import { createUI } from './ui.js';
@@ -28,7 +24,6 @@ if (loadingEl) {
 }
 
 let soloPaused = false;
-let contextLost = false;
 let cleanedUp = false;
 let rafId = null;
 
@@ -38,19 +33,11 @@ const onVisibilityChange = () => {
     ui.showResumePrompt();
   } else if (!document.hidden) {
     soloPaused = false;
+    clock.getDelta(); // Discard elapsed hidden time to avoid dt jump
+    inputSendAccum = 0;
   }
 };
 document.addEventListener('visibilitychange', onVisibilityChange);
-
-// Renderer
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.1;
-app.appendChild(renderer.domElement);
 
 // Scene & Cameras
 const scene = new THREE.Scene();
@@ -60,54 +47,9 @@ const replayCam = new THREE.PerspectiveCamera(58, getAspect(), 0.1, 180);
 const menuCam = new THREE.PerspectiveCamera(62, getAspect(), 0.1, 200);
 let menuFlyAngle = 0;
 
-// Post-processing (soft bloom)
-let composer = null;
-let renderPass = null;
-let bloomPass = null;
-let outputPass = null;
-let impactPass = null;
-
-function disposePostProcessing() {
-  if (bloomPass) {
-    bloomPass.dispose?.();
-    bloomPass = null;
-  }
-  if (impactPass) {
-    impactPass.dispose?.();
-    impactPass = null;
-  }
-  if (outputPass) {
-    outputPass.dispose?.();
-    outputPass = null;
-  }
-  if (renderPass) {
-    renderPass.dispose?.();
-    renderPass = null;
-  }
-  if (composer) {
-    composer.dispose?.();
-    composer = null;
-  }
-}
-
-function buildPostProcessing() {
-  disposePostProcessing();
-  composer = new EffectComposer(renderer);
-  renderPass = new RenderPass(scene, cam);
-  bloomPass = new UnrealBloomPass(
-    new THREE.Vector2(window.innerWidth, window.innerHeight),
-    VISUALS.bloomStrength,
-    VISUALS.bloomRadius,
-    VISUALS.bloomThreshold
-  );
-  outputPass = new OutputPass();
-  impactPass = createImpactPass();
-  composer.addPass(renderPass);
-  composer.addPass(bloomPass);
-  composer.addPass(impactPass);
-  composer.addPass(outputPass);
-}
-buildPostProcessing();
+// Render pipeline (WebGLRenderer + EffectComposer + Presets + Context Loss)
+const renderPipeline = new RenderPipeline(app, scene, cam);
+const renderer = renderPipeline.renderer;
 
 // World, UI, Input & Network
 const {
@@ -131,7 +73,7 @@ const replay = new ReplayManager(3500);
 const tutorial = new TutorialManager();
 const inputManager = new InputManager();
 const net = new NetworkClient();
-const camCtrl = new ThirdPersonCamera(cam, renderer.domElement, { usePointerLock: true });
+const camCtrl = new ThirdPersonCamera(cam, renderPipeline.domElement, { usePointerLock: true });
 
 // Slim glowing cylinder beam connecting the two attackers (visible in all WebGL drivers)
 const linkGeo = new THREE.CylinderGeometry(0.042, 0.042, 1, 8, 1, true);
@@ -443,12 +385,6 @@ camCtrl.sensitivityScale = initialFeelPrefs.sensitivity ?? 1.0;
 camCtrl.invertY = Boolean(initialFeelPrefs.invertY);
 inputManager.setKeybinds(ui.getKeybinds());
 
-net.onConnectionChange = (isConn) => {
-  if (!isConn && !net.isSolo && serverMatchState !== 'LOBBY') {
-    ui.setConnectionStatus('Disconnected — Reconnecting or Back to Menu');
-  }
-};
-
 // UI handlers
 ui.setHandlers({
   onPlaySolo: ({ difficulty, drill, mode, modifiers }) => {
@@ -561,19 +497,12 @@ ui.setHandlers({
   onLowGraphicsChange: (enabled) => {
     lowGraphics = enabled;
     graphicsQuality = enabled ? 'low' : 'high';
-    themeManager.setFogEnabled(!enabled);
-    themeManager.setParticlesEnabled(!enabled);
-    vfx.setEnabled(!enabled);
-    renderer.shadowMap.enabled = !enabled;
+    renderPipeline.applyPreset(graphicsQuality, { sunLight, themeManager, vfx });
   },
   onQualityChange: (q) => {
-    graphicsQuality = q;
-    lowGraphics = q === 'low';
-    themeManager.setFogEnabled(q !== 'low');
-    themeManager.setParticlesEnabled(q !== 'low');
-    vfx.setEnabled(q !== 'low');
-    renderer.shadowMap.enabled = q !== 'low';
-    sunLight.shadow.mapSize.set(q === 'high' ? 2048 : 1024, q === 'high' ? 2048 : 1024);
+    graphicsQuality = q in GRAPHICS_PRESETS ? q : 'high';
+    lowGraphics = graphicsQuality === 'low';
+    renderPipeline.applyPreset(graphicsQuality, { sunLight, themeManager, vfx });
   },
   onShakeChange: (enabled) => {
     camCtrl.setShakeEnabled(enabled && !reduceMotion);
@@ -624,14 +553,11 @@ const onResize = () => {
   replayCam.updateProjectionMatrix();
   menuCam.aspect = aspect;
   menuCam.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  if (composer) composer.setSize(window.innerWidth, window.innerHeight);
+  renderPipeline.resize(window.innerWidth, window.innerHeight);
 };
 window.addEventListener('resize', onResize);
 
-const onWebglContextLost = (e) => {
-  e.preventDefault();
-  contextLost = true;
+renderPipeline.onContextLost = () => {
   if (rafId !== null) {
     cancelAnimationFrame(rafId);
     rafId = null;
@@ -640,28 +566,38 @@ const onWebglContextLost = (e) => {
   ui.setError('Graphics context lost — waiting for GPU recovery...');
 };
 
-const onWebglContextRestored = () => {
-  contextLost = false;
-  try {
-    buildPostProcessing();
-    onResize();
-    ui.setError('');
-    if (!cleanedUp && rafId === null) {
-      rafId = requestAnimationFrame(animate);
-    }
-  } catch (err) {
+renderPipeline.onContextRestored = (err) => {
+  if (err) {
     ui.setError(`Graphics recovery failed: ${err?.message || err}`);
+    return;
+  }
+  onResize();
+  renderPipeline.applyPreset(graphicsQuality, { sunLight, themeManager, vfx });
+  ui.setError('');
+  if (!cleanedUp && rafId === null) {
+    rafId = requestAnimationFrame(animate);
   }
 };
-renderer.domElement.addEventListener('webglcontextlost', onWebglContextLost, false);
-renderer.domElement.addEventListener('webglcontextrestored', onWebglContextRestored, false);
 
 const clock = new THREE.Clock();
 const _rollAxis = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
+const INPUT_SEND_INTERVAL = 1 / NETWORK.inputSendHz;
+let inputSendAccum = 0;
+let queuedInputMerge = {
+  burstTriggered: false,
+  dribbleMoveTriggered: false,
+  shortPassTriggered: false,
+  callTriggered: false,
+  slideTriggered: false,
+  grabThrowTriggered: false,
+  skillTriggered: null,
+  kickReleaseRatio: null,
+  lobModifier: false,
+};
 
 function animate() {
-  if (cleanedUp || contextLost) {
+  if (cleanedUp || renderPipeline.contextLost) {
     rafId = null;
     return;
   }
@@ -713,7 +649,8 @@ function animate() {
     }
     ui.updateDebug(
       snap.ball?.shot,
-      `Zone: (${GOAL_ZONE.centerX}, ${GOAL_ZONE.centerZ}) R=${GOAL_ZONE.radius}m`
+      `Zone: (${GOAL_ZONE.centerX}, ${GOAL_ZONE.centerZ}) R=${GOAL_ZONE.radius}m`,
+      renderPipeline.getStats()
     );
 
     const passCount = snap.ball?.passChain?.count || 0;
@@ -797,54 +734,92 @@ function animate() {
     }
   }
 
-  // Send inputs to authoritative server
+  // Send inputs to authoritative server at capped 60Hz (or immediately on one-shot actions)
   if (net.roomCode && (serverMatchState === 'PLAYING' || serverMatchState === 'COUNTDOWN')) {
-    const needsAim =
-      p1Input.kickReleaseRatio !== null ||
-      p1Input.shortPassTriggered ||
-      p1Input.grabThrowTriggered;
-
-    let aimDir = null;
-    if (needsAim) {
-      const dir = ball.getCrosshairAimDirection(camCtrl, raycastTargets);
-      aimDir = { x: dir.x, y: dir.y, z: dir.z };
+    queuedInputMerge.burstTriggered = queuedInputMerge.burstTriggered || p1Input.burstTriggered;
+    queuedInputMerge.dribbleMoveTriggered = queuedInputMerge.dribbleMoveTriggered || p1Input.dribbleMoveTriggered;
+    queuedInputMerge.shortPassTriggered = queuedInputMerge.shortPassTriggered || p1Input.shortPassTriggered;
+    queuedInputMerge.callTriggered = queuedInputMerge.callTriggered || p1Input.callTriggered;
+    queuedInputMerge.slideTriggered = queuedInputMerge.slideTriggered || p1Input.slideTriggered;
+    queuedInputMerge.grabThrowTriggered = queuedInputMerge.grabThrowTriggered || p1Input.grabThrowTriggered;
+    if (p1Input.skillTriggered) queuedInputMerge.skillTriggered = p1Input.skillTriggered;
+    if (p1Input.kickReleaseRatio !== null) {
+      queuedInputMerge.kickReleaseRatio = p1Input.kickReleaseRatio;
+      queuedInputMerge.lobModifier = p1Input.lobModifier;
     }
 
-    inputSeq += 1;
-    pendingInputs.push({
-      seq: inputSeq,
-      dt,
-      yaw: camCtrl.yaw,
-      moveX: p1Input.moveX,
-      moveZ: p1Input.moveZ,
-      sprint: p1Input.sprint,
-      burstTriggered: p1Input.burstTriggered,
-      dribbleStance: p1Input.dribbleStance,
-      dribbleMoveTriggered: p1Input.dribbleMoveTriggered,
-      slideTriggered: p1Input.slideTriggered,
-      kickReleaseRatio: null,
-      shortPassTriggered: false,
-      grabThrowTriggered: false,
-    });
-    if (pendingInputs.length > 60) pendingInputs.shift();
-    net.sendInput({
-      seq: inputSeq,
-      yaw: camCtrl.yaw,
-      moveX: p1Input.moveX,
-      moveZ: p1Input.moveZ,
-      sprint: p1Input.sprint,
-      burstTriggered: p1Input.burstTriggered,
-      dribbleStance: p1Input.dribbleStance,
-      dribbleMoveTriggered: p1Input.dribbleMoveTriggered,
-      kickReleaseRatio: p1Input.kickReleaseRatio,
-      lobModifier: p1Input.lobModifier,
-      shortPassTriggered: p1Input.shortPassTriggered,
-      callTriggered: p1Input.callTriggered,
-      slideTriggered: p1Input.slideTriggered,
-      grabThrowTriggered: p1Input.grabThrowTriggered,
-      skillTriggered: p1Input.skillTriggered,
-      aimDir,
-    });
+    const hasOneShot =
+      queuedInputMerge.kickReleaseRatio !== null ||
+      queuedInputMerge.shortPassTriggered ||
+      queuedInputMerge.grabThrowTriggered ||
+      queuedInputMerge.burstTriggered ||
+      queuedInputMerge.dribbleMoveTriggered ||
+      queuedInputMerge.slideTriggered ||
+      queuedInputMerge.callTriggered ||
+      Boolean(queuedInputMerge.skillTriggered);
+
+    inputSendAccum += dt;
+    if (hasOneShot || inputSendAccum >= INPUT_SEND_INTERVAL) {
+      const sendDt = Math.min(0.05, Math.max(dt, inputSendAccum));
+      inputSendAccum = 0;
+
+      const needsAim =
+        queuedInputMerge.kickReleaseRatio !== null ||
+        queuedInputMerge.shortPassTriggered ||
+        queuedInputMerge.grabThrowTriggered;
+
+      let aimDir = null;
+      if (needsAim) {
+        const dir = ball.getCrosshairAimDirection(camCtrl, raycastTargets);
+        aimDir = { x: dir.x, y: dir.y, z: dir.z };
+      }
+
+      inputSeq += 1;
+      pendingInputs.push({
+        seq: inputSeq,
+        dt: sendDt,
+        yaw: camCtrl.yaw,
+        moveX: p1Input.moveX,
+        moveZ: p1Input.moveZ,
+        sprint: p1Input.sprint,
+        burstTriggered: queuedInputMerge.burstTriggered,
+        dribbleStance: p1Input.dribbleStance,
+        dribbleMoveTriggered: queuedInputMerge.dribbleMoveTriggered,
+        slideTriggered: queuedInputMerge.slideTriggered,
+        kickReleaseRatio: null,
+        shortPassTriggered: false,
+        grabThrowTriggered: false,
+      });
+      if (pendingInputs.length > 60) pendingInputs.shift();
+      net.sendInput({
+        seq: inputSeq,
+        yaw: camCtrl.yaw,
+        moveX: p1Input.moveX,
+        moveZ: p1Input.moveZ,
+        sprint: p1Input.sprint,
+        burstTriggered: queuedInputMerge.burstTriggered,
+        dribbleStance: p1Input.dribbleStance,
+        dribbleMoveTriggered: queuedInputMerge.dribbleMoveTriggered,
+        kickReleaseRatio: queuedInputMerge.kickReleaseRatio,
+        lobModifier: queuedInputMerge.kickReleaseRatio !== null ? queuedInputMerge.lobModifier : p1Input.lobModifier,
+        shortPassTriggered: queuedInputMerge.shortPassTriggered,
+        callTriggered: queuedInputMerge.callTriggered,
+        slideTriggered: queuedInputMerge.slideTriggered,
+        grabThrowTriggered: queuedInputMerge.grabThrowTriggered,
+        skillTriggered: queuedInputMerge.skillTriggered,
+        aimDir,
+      });
+
+      queuedInputMerge.burstTriggered = false;
+      queuedInputMerge.dribbleMoveTriggered = false;
+      queuedInputMerge.shortPassTriggered = false;
+      queuedInputMerge.callTriggered = false;
+      queuedInputMerge.slideTriggered = false;
+      queuedInputMerge.grabThrowTriggered = false;
+      queuedInputMerge.skillTriggered = null;
+      queuedInputMerge.kickReleaseRatio = null;
+      queuedInputMerge.lobModifier = false;
+    }
   }
 
   // Brief client-side slow-motion when an on-target shot nears the goal
@@ -1054,7 +1029,7 @@ function animate() {
   if (chromaticAmount > 0.0001) {
     chromaticAmount = Math.max(0, chromaticAmount - JUICE.chromaticDecay * 0.002 * dt);
   }
-  impactPass.uniforms.uChromatic.value = reduceMotion ? 0 : chromaticAmount;
+  renderPipeline.setChromatic(reduceMotion ? 0 : chromaticAmount);
 
   // Update spatial audio listener & adaptive crowd/music state (zero allocations)
   camCtrl.getRightXZ(_camRight);
@@ -1180,12 +1155,7 @@ function animate() {
     menuCam.position.set(Math.cos(menuFlyAngle) * 19, 8.2, Math.sin(menuFlyAngle) * 21);
     menuCam.lookAt(0, 1.0, -4);
   }
-  renderPass.camera = activeCam;
-  if (graphicsQuality === 'low' || graphicsQuality === 'medium' || !composer) {
-    renderer.render(scene, activeCam);
-  } else {
-    composer.render();
-  }
+  renderPipeline.render(activeCam, dt);
 }
 
 export function cleanupGame() {
@@ -1203,8 +1173,6 @@ export function cleanupGame() {
   window.removeEventListener('keydown', onGlobalKeyDown);
   window.removeEventListener('resize', onResize);
   window.removeEventListener('beforeunload', cleanupGame);
-  renderer.domElement.removeEventListener('webglcontextlost', onWebglContextLost, false);
-  renderer.domElement.removeEventListener('webglcontextrestored', onWebglContextRestored, false);
 
   inputManager.dispose();
   camCtrl.dispose();
@@ -1232,11 +1200,7 @@ export function cleanupGame() {
   debugFootMarker.material.dispose();
   scene.remove(debugGroup);
 
-  disposePostProcessing();
-  renderer.dispose();
-  if (renderer.domElement.parentNode) {
-    renderer.domElement.parentNode.removeChild(renderer.domElement);
-  }
+  renderPipeline.dispose();
 }
 
 window.addEventListener('beforeunload', cleanupGame);
